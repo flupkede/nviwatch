@@ -77,6 +77,10 @@ pub(crate) struct MemSample {
 /// 5-minute ticks of the time axis to mean something.
 pub(crate) const HISTORY_CAP: usize = 3000;
 
+/// Oldest history kept, in ms — the graph and its time axis span at most
+/// this window; anything older is dropped on the next poll.
+pub(crate) const MAX_SPAN_MS: u64 = 900_000;
+
 /// Wall-clock now in ms since the epoch.
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -85,7 +89,10 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Append one sample per GPU index, dropping the oldest beyond `HISTORY_CAP`.
+/// Append one sample per GPU index, dropping the oldest beyond
+/// `HISTORY_CAP` samples or past `MAX_SPAN_MS` of history — whichever
+/// binds first. The time cap keeps the axis scale fixed at ~15 minutes;
+/// a slow poll cadence would otherwise stretch the window for hours.
 pub(crate) fn push_samples(
     history: &mut Vec<VecDeque<MemSample>>,
     snapshots: &[super::GpuSnapshot],
@@ -108,6 +115,10 @@ pub(crate) fn push_samples(
         }
         let ring = &mut history[gpu.index];
         ring.push_back(sample);
+        let cutoff = sample.at.saturating_sub(MAX_SPAN_MS);
+        while ring.front().is_some_and(|old| old.at < cutoff) {
+            ring.pop_front();
+        }
         while ring.len() > HISTORY_CAP {
             ring.pop_front();
         }
@@ -163,5 +174,34 @@ mod tests {
         assert_eq!(last.graphics, 400);
         assert_eq!(last.other, 200); // 900 - 300 - 400
         assert_eq!(last.mem_total, 1000);
+    }
+
+    #[test]
+    fn test_push_samples_drops_older_than_max_span() {
+        use crate::gui::GpuSnapshot;
+        let mut history: Vec<VecDeque<MemSample>> = Vec::new();
+        let snap = GpuSnapshot {
+            index: 0,
+            name: "G".into(),
+            temperature: 0,
+            utilization: 0,
+            memory_used: 0,
+            memory_total: 0,
+            power_usage: 0,
+            power_limit: 0,
+            clock_freq: 0,
+            processes: Vec::new(),
+            compute_bytes: 0,
+            graphics_bytes: 0,
+        };
+        // Samples stamped 20 minutes apart: each poll must discard the one
+        // that fell past the 15-minute window, so the ring stays small.
+        for k in 0..5u64 {
+            push_samples(&mut history, std::slice::from_ref(&snap));
+            let ring = &mut history[0];
+            ring.back_mut().unwrap().at = k * 1_200_000;
+        }
+        assert!(history[0].len() <= 2);
+        assert_eq!(history[0].back().unwrap().at, 4_800_000);
     }
 }
