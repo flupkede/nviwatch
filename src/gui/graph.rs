@@ -149,29 +149,68 @@ pub(crate) fn grid_label(bytes: u64) -> String {
     }
 }
 
-/// Ticks for a relative time axis, oldest first, as (fraction of the span
-/// from the left, label). The step widens with the span so the axis stays
-/// readable: 1-minute ticks while the window is short, the 5-minute ticks
-/// once it holds ten minutes. Empty while the span is under a minute.
-pub(crate) fn time_ticks(span_ms: u64) -> Vec<(f32, String)> {
-    const FIVE_MIN_MS: u64 = 300_000;
-    const TEN_MIN_MS: u64 = 600_000;
+/// Ruler tick heights: minor every 10s, medium every 30s, major every
+/// minute — the labeled 10-minute marks sit on major strokes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TickKind {
+    Minor,
+    Medium,
+    Major,
+}
+
+impl TickKind {
+    /// Stroke length in px, drawn upward from the axis baseline.
+    pub(crate) fn stroke_px(self) -> f32 {
+        match self {
+            TickKind::Minor => 3.0,
+            TickKind::Medium => 6.0,
+            TickKind::Major => 10.0,
+        }
+    }
+}
+
+const MINOR_STEP_MS: u64 = 10_000;
+const MEDIUM_STEP_MS: u64 = 30_000;
+const MAJOR_STEP_MS: u64 = 60_000;
+const LABEL_STEP_MS: u64 = 600_000;
+
+/// Ruler ticks for a span, oldest first, as (fraction of the span from the
+/// left, stroke kind). Empty while the span is under a minute.
+pub(crate) fn time_ruler(span_ms: u64) -> Vec<(f32, TickKind)> {
     if span_ms < MIN_AXIS_SPAN_MS {
         return Vec::new();
     }
-    let step_ms = if span_ms >= TEN_MIN_MS {
-        FIVE_MIN_MS
-    } else {
-        60_000
-    };
     let span = span_ms as f32;
-    let mut age = span_ms - span_ms % step_ms;
     let mut ticks = Vec::new();
-    while age >= step_ms {
-        ticks.push((1.0 - age as f32 / span, format!("-{}m", age / 60_000)));
-        age -= step_ms;
+    let mut age = span_ms - span_ms % MINOR_STEP_MS;
+    while age >= MINOR_STEP_MS {
+        let kind = if age.is_multiple_of(MAJOR_STEP_MS) {
+            TickKind::Major
+        } else if age.is_multiple_of(MEDIUM_STEP_MS) {
+            TickKind::Medium
+        } else {
+            TickKind::Minor
+        };
+        ticks.push((1.0 - age as f32 / span, kind));
+        age -= MINOR_STEP_MS;
     }
     ticks
+}
+
+/// Labeled marks for a span: one every 10 minutes of history, oldest first,
+/// as (fraction of the span from the left, label). Empty under 10 minutes.
+pub(crate) fn time_axis_labels(span_ms: u64) -> Vec<(f32, String)> {
+    if span_ms < LABEL_STEP_MS {
+        return Vec::new();
+    }
+    let span = span_ms as f32;
+    let mut age = span_ms - span_ms % LABEL_STEP_MS;
+    let mut labels = Vec::new();
+    while age >= LABEL_STEP_MS {
+        labels.push((1.0 - age as f32 / span, format!("-{}m", age / 60_000)));
+        age -= LABEL_STEP_MS;
+    }
+    labels
 }
 
 #[cfg(test)]
@@ -299,27 +338,30 @@ mod tests {
     }
 
     #[test]
-    fn test_time_ticks_adaptive() {
-        // 15 min of history: 5-minute ticks at the 15/10/5-minute marks.
-        let ticks = time_ticks(900_000);
-        assert_eq!(ticks.len(), 3);
-        assert_eq!(ticks[0].1, "-15m");
-        assert_eq!(ticks[1].1, "-10m");
-        assert_eq!(ticks[2].1, "-5m");
+    fn test_time_ruler_kinds() {
+        // 15 min: 90 minor positions, majors on whole minutes, mediums on
+        // the half minute; the oldest tick sits at the left edge.
+        let ticks = time_ruler(900_000);
+        assert_eq!(ticks.len(), 90);
         assert!(ticks[0].0.abs() < 1e-6);
-        assert!((ticks[1].0 - 1.0 / 3.0).abs() < 1e-6);
-        assert!((ticks[2].0 - 2.0 / 3.0).abs() < 1e-6);
-        // A partial span rounds the oldest tick down to a full step.
-        let ticks = time_ticks(940_000);
-        assert_eq!(ticks[0].1, "-15m");
-        assert!((ticks[0].0 - 40.0 / 940.0).abs() < 1e-6);
-        // Short windows step down to 1-minute ticks so the axis appears early.
-        let ticks = time_ticks(120_000);
-        assert_eq!(ticks.len(), 2);
-        assert_eq!(ticks[0].1, "-2m");
-        assert_eq!(ticks[1].1, "-1m");
-        // Under a minute of history there is no room for a tick.
-        assert!(time_ticks(30_000).is_empty());
-        assert!(time_ticks(59_999).is_empty());
+        assert_eq!(ticks[0].1, TickKind::Major);
+        // 10s after the oldest: minor. 30s: medium. 60s: major again.
+        assert_eq!(ticks[1].1, TickKind::Minor);
+        assert_eq!(ticks[3].1, TickKind::Medium);
+        assert_eq!(ticks[6].1, TickKind::Major);
+        // Under a minute there is no ruler.
+        assert!(time_ruler(30_000).is_empty());
+        assert!(time_ruler(59_999).is_empty());
+    }
+
+    #[test]
+    fn test_time_axis_labels_ten_minutes() {
+        // 25 min of history: labels at the 20- and 10-minute marks.
+        let labels = time_axis_labels(1_500_000);
+        assert_eq!(labels.len(), 2);
+        assert_eq!(labels[0].1, "-20m");
+        assert_eq!(labels[1].1, "-10m");
+        // Under 10 minutes: no labels, the ruler still shows strokes.
+        assert!(time_axis_labels(590_000).is_empty());
     }
 }

@@ -1,16 +1,19 @@
 //! Rendering for the gpui GPU monitor window.
 
 use gpui::{
-    Context, Div, PathBuilder, Pixels, Render, Rgba, SharedString, Stateful, Window, canvas, div,
-    point, prelude::*, px, rgb,
+    App, Canvas, Context, Div, Font, FontFeatures, FontStyle, FontWeight, Hsla, PathBuilder,
+    Pixels, Render, Rgba, SharedString, Stateful, TextRun, Window, canvas, div, point, prelude::*,
+    px, rgb,
+};
+
+use super::graph::{
+    area_geometry, grid_label, grid_labels, grid_ticks, stacked_geometry, time_axis_labels,
+    time_ruler,
 };
 
 use super::GpuMonitor;
 use super::data::{MemSample, ProcKind, SortKey};
 use super::format_memory;
-use super::graph::{
-    area_geometry, grid_label, grid_labels, grid_ticks, stacked_geometry, time_ticks,
-};
 
 const BG: u32 = 0x0e1116;
 const CARD: u32 = 0x161b22;
@@ -153,7 +156,6 @@ fn render_gpu_card(gpu: &super::GpuSnapshot, samples: &[MemSample]) -> impl Into
                 ))),
         )
         .child(render_memory_graph(samples))
-        .child(time_axis(samples))
         .child(render_small_graphs(gpu, samples))
 }
 
@@ -162,6 +164,10 @@ fn render_gpu_card(gpu: &super::GpuSnapshot, samples: &[MemSample]) -> impl Into
 /// header, not here.
 fn render_memory_graph(samples: &[MemSample]) -> impl IntoElement {
     let samples = samples.to_vec();
+    // The ruler's stamps must be read before the stacked canvas moves the
+    // samples into its paint closure.
+    let first_at = samples.first().map(|s| s.at).unwrap_or(0);
+    let last_at = samples.last().map(|s| s.at).unwrap_or(0);
     // Same y-scale rule as graph.rs stacked_geometry — keep the two in sync
     // or the axis label stops matching the drawn polygons.
     let y_max_label = samples
@@ -212,6 +218,13 @@ fn render_memory_graph(samples: &[MemSample]) -> impl IntoElement {
                         .relative()
                         .children(tick_labels),
                 ),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_1()
+                .child(time_axis_span(first_at, last_at).flex_1())
+                .child(div().w(px(48.))),
         )
         .child(
             div()
@@ -363,38 +376,94 @@ fn render_small_graphs(gpu: &super::GpuSnapshot, samples: &[MemSample]) -> impl 
 /// while the history is under a minute.
 /// Relative-time axis under a graph: each tick is a small vertical stroke
 /// over its label ("-5m"), spread across the width with "now" at the right
-/// edge. A flex row with justify_between — absolute positioning proved
-/// invisible in gpui. Just "now" while the history is under a minute.
-/// Relative-time axis under a graph: each tick is a small vertical stroke
-/// over its label ("-5m"), spread across the width with "now" at the right
-/// edge. A flex row with justify_between — absolute positioning proved
-/// invisible in gpui. Just "now" while the history is under a minute.
-/// The span comes from the samples' real capture stamps: the poll cadence
-/// varies with enumeration cost, so sample count × interval understates it.
-fn time_axis(samples: &[MemSample]) -> Div {
-    let mut axis = div()
-        .flex()
-        .justify_between()
-        .h(px(20.))
-        .w_full()
-        .text_xs()
-        .text_color(rgb(DIM));
-    if let (Some(first), Some(last)) = (samples.first(), samples.last()) {
-        let span_ms = last.at.saturating_sub(first.at);
-        if span_ms >= super::graph::MIN_AXIS_SPAN_MS {
-            for (_, label) in time_ticks(span_ms) {
-                axis = axis.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .child(div().w(px(1.)).h(px(6.)).bg(rgb(DIM)))
-                        .child(label),
-                );
-            }
+/// Time ruler under a graph: a canvas strip painting minor strokes (10s),
+/// medium (30s) and major (1min) ticks plus 10-minute labels and "now".
+/// Painted rather than laid out — the fractions must line up with the graph
+/// above, and absolute element positioning proved unreliable in gpui.
+fn time_axis(samples: &[MemSample]) -> Canvas<()> {
+    time_axis_span(
+        samples.first().map(|s| s.at).unwrap_or(0),
+        samples.last().map(|s| s.at).unwrap_or(0),
+    )
+}
+
+fn time_axis_span(first_at: u64, last_at: u64) -> Canvas<()> {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| paint_time_axis(bounds, first_at, last_at, window, cx),
+    )
+    .h(px(24.))
+    .w_full()
+}
+
+fn paint_time_axis(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    first_at: u64,
+    last_at: u64,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let width = f32::from(bounds.size.width);
+    let origin = bounds.origin;
+    let span = last_at.saturating_sub(first_at);
+    let dim = Hsla::from(rgb(DIM));
+    let font = Font {
+        family: "Segoe UI".into(),
+        features: FontFeatures::default(),
+        fallbacks: None,
+        weight: FontWeight::default(),
+        style: FontStyle::default(),
+    };
+    let paint_stroke = |window: &mut Window, x: f32, h: f32| {
+        let points = [
+            point(origin.x + px(x), origin.y),
+            point(origin.x + px(x), origin.y + px(h)),
+            point(origin.x + px(x + 1.0), origin.y + px(h)),
+            point(origin.x + px(x + 1.0), origin.y),
+        ];
+        let mut builder = PathBuilder::fill();
+        builder.add_polygon(&points, true);
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, dim);
         }
+    };
+    for (frac, kind) in time_ruler(span) {
+        paint_stroke(
+            window,
+            (frac * width).clamp(0.0, width - 1.0),
+            kind.stroke_px(),
+        );
     }
-    axis.child("now")
+    let paint_label = |window: &mut Window, cx: &mut App, text: &str, x: f32| {
+        let shaped = window.text_system().shape_line(
+            SharedString::from(text.to_string()),
+            px(11.),
+            &[TextRun {
+                len: text.len(),
+                font: font.clone(),
+                color: dim,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }],
+            None,
+        );
+        let text_width = f32::from(shaped.width);
+        let _ = shaped.paint(
+            point(
+                origin.x + px(x.clamp(0.0, (width - text_width).max(0.0))),
+                origin.y + px(12.),
+            ),
+            px(14.),
+            window,
+            cx,
+        );
+    };
+    for (frac, label) in time_axis_labels(span) {
+        paint_label(window, cx, &label, frac * width - 12.0);
+    }
+    // "now" hugs the right edge, under the newest sample.
+    paint_label(window, cx, "now", width - 24.0);
 }
 
 fn paint_area(
