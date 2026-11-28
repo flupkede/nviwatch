@@ -369,17 +369,28 @@ fn render_small_graphs(
 /// the width with "now" at the right edge. A flex row with justify_between
 /// — absolute positioning proved invisible in gpui. Empty (just "now")
 /// while the history is under a minute.
+/// Relative-time axis under a graph: each tick is a small vertical stroke
+/// over its label ("-5m"), spread across the width with "now" at the right
+/// edge. A flex row with justify_between — absolute positioning proved
+/// invisible in gpui. Just "now" while the history is under a minute.
 fn time_axis(sample_count: usize, watch_ms: u64) -> Div {
     let mut axis = div()
         .flex()
         .justify_between()
-        .h(px(14.))
+        .h(px(20.))
         .w_full()
         .text_xs()
         .text_color(rgb(DIM));
     if sample_count.saturating_sub(1) as u64 * watch_ms >= super::graph::MIN_AXIS_SPAN_MS {
         for (_, label) in time_ticks(sample_count.saturating_sub(1) as u64 * watch_ms) {
-            axis = axis.child(label);
+            axis = axis.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(div().w(px(1.)).h(px(6.)).bg(rgb(DIM)))
+                    .child(label),
+            );
         }
     }
     axis.child("now")
