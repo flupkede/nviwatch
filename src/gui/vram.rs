@@ -64,11 +64,38 @@ pub(crate) fn process_vram_bytes(pids: &[u32]) -> std::collections::HashMap<u32,
 
     // Elevated processes deny every handle, so their D3DKMT figure is 0; the
     // PDH counters cover them without needing a handle at all.
-    for (pid, bytes) in pdh_dedicated_bytes(pids, &luids) {
+    for (pid, bytes) in pdh_dedicated_bytes_cached(pids, &luids) {
         map.entry(pid)
             .and_modify(|v| *v = (*v).max(bytes))
             .or_insert(bytes);
     }
+    map
+}
+
+/// PDH enumeration walks the whole "GPU Process Memory" counter set and
+/// costs seconds per call — paying it on every 300ms poll starved the
+/// graph to a sample per dozen seconds. Per-process VRAM drifts slowly
+/// (a resident LLM holds its allocation for hours), so results are reused
+/// for a short window and a fresh process shows up a beat late.
+#[cfg(windows)]
+const PDH_CACHE_MS: u64 = 2_000;
+
+#[cfg(windows)]
+fn pdh_dedicated_bytes_cached(pids: &[u32], luids: &[LUID]) -> std::collections::HashMap<u32, u64> {
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    static CACHE: Mutex<Option<(Instant, std::collections::HashMap<u32, u64>)>> = Mutex::new(None);
+    let mut cache = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((at, ref map)) = *cache
+        && at.elapsed().as_millis() < PDH_CACHE_MS as u128
+    {
+        return map.clone();
+    }
+    let map = pdh_dedicated_bytes(pids, luids);
+    *cache = Some((Instant::now(), map.clone()));
     map
 }
 
@@ -209,27 +236,35 @@ fn pdh_dedicated_bytes(pids: &[u32], luids: &[LUID]) -> std::collections::HashMa
 /// "largest across adapters" instead of vanishing.
 #[cfg(windows)]
 fn nvidia_adapter_luids() -> Vec<LUID> {
+    use std::sync::OnceLock;
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 
-    if let Ok(factory) = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() } {
-        let mut found = Vec::new();
-        for index in 0.. {
-            let Ok(adapter) = (unsafe { factory.EnumAdapters1(index) }) else {
-                break;
-            };
-            let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
-                break;
-            };
-            let name = String::from_utf16_lossy(&desc.Description);
-            if name.to_ascii_lowercase().contains("nvidia") {
-                found.push(desc.AdapterLuid);
+    // The adapter set does not change while the app runs; DXGI factory
+    // creation is not free, so resolve it once.
+    static LUIDS: OnceLock<Vec<LUID>> = OnceLock::new();
+    LUIDS
+        .get_or_init(|| {
+            if let Ok(factory) = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() } {
+                let mut found = Vec::new();
+                for index in 0.. {
+                    let Ok(adapter) = (unsafe { factory.EnumAdapters1(index) }) else {
+                        break;
+                    };
+                    let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+                        break;
+                    };
+                    let name = String::from_utf16_lossy(&desc.Description);
+                    if name.to_ascii_lowercase().contains("nvidia") {
+                        found.push(desc.AdapterLuid);
+                    }
+                }
+                if !found.is_empty() {
+                    return found;
+                }
             }
-        }
-        if !found.is_empty() {
-            return found;
-        }
-    }
-    d3dkmt_adapter_luids()
+            d3dkmt_adapter_luids()
+        })
+        .clone()
 }
 
 /// Two-call D3DKMT enumeration; the second call resets `NumAdapters` to the
