@@ -434,7 +434,7 @@ fn paint_time_axis(
             kind.stroke_px(),
         );
     }
-    let paint_label = |window: &mut Window, cx: &mut App, text: &str, x: f32| {
+    let paint_label = |window: &mut Window, cx: &mut App, text: &str, anchor: Option<f32>| {
         let shaped = window.text_system().shape_line(
             SharedString::from(text.to_string()),
             px(11.),
@@ -449,6 +449,11 @@ fn paint_time_axis(
             None,
         );
         let text_width = f32::from(shaped.width);
+        // Some: centered on the tick's fraction; None: flush right.
+        let x = match anchor {
+            Some(frac) => frac * width - text_width / 2.0,
+            None => width - text_width,
+        };
         let _ = shaped.paint(
             point(
                 origin.x + px(x.clamp(0.0, (width - text_width).max(0.0))),
@@ -459,11 +464,12 @@ fn paint_time_axis(
             cx,
         );
     };
+    // Minute labels, centered under their major stroke.
     for (frac, label) in time_axis_labels(span) {
-        paint_label(window, cx, &label, frac * width - 12.0);
+        paint_label(window, cx, &label, Some(frac));
     }
     // "now" hugs the right edge, under the newest sample.
-    paint_label(window, cx, "now", width - 24.0);
+    paint_label(window, cx, "now", None);
 }
 
 fn paint_area(

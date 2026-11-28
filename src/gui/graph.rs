@@ -115,7 +115,7 @@ pub(crate) fn area_geometry(
 /// Gridline spacing on the memory graph: 500 MiB steps.
 pub(crate) const GRID_STEP: u64 = 500 * 1_048_576;
 /// Shortest history span that gets a time axis — below it no tick fits.
-pub(crate) const MIN_AXIS_SPAN_MS: u64 = 60_000;
+pub(crate) const MIN_AXIS_SPAN_MS: u64 = 20_000;
 const GIB: u64 = 1_048_576 * 1024;
 
 /// Gridline values below `y_max` (the top edge itself carries no line).
@@ -172,7 +172,6 @@ impl TickKind {
 const MINOR_STEP_MS: u64 = 10_000;
 const MEDIUM_STEP_MS: u64 = 30_000;
 const MAJOR_STEP_MS: u64 = 60_000;
-const LABEL_STEP_MS: u64 = 600_000;
 
 /// Ruler ticks for a span, oldest first, as (fraction of the span from the
 /// left, stroke kind). Empty while the span is under a minute.
@@ -197,18 +196,19 @@ pub(crate) fn time_ruler(span_ms: u64) -> Vec<(f32, TickKind)> {
     ticks
 }
 
-/// Labeled marks for a span: one every 10 minutes of history, oldest first,
-/// as (fraction of the span from the left, label). Empty under 10 minutes.
+/// Labeled marks for a span: one per minute of history, oldest first, as
+/// (fraction of the span from the left, "-Nm" label) — the numbers sit
+/// under the major strokes. Empty while the span is under the axis gate.
 pub(crate) fn time_axis_labels(span_ms: u64) -> Vec<(f32, String)> {
-    if span_ms < LABEL_STEP_MS {
+    if span_ms < MIN_AXIS_SPAN_MS {
         return Vec::new();
     }
     let span = span_ms as f32;
-    let mut age = span_ms - span_ms % LABEL_STEP_MS;
+    let mut age = span_ms - span_ms % MAJOR_STEP_MS;
     let mut labels = Vec::new();
-    while age >= LABEL_STEP_MS {
+    while age >= MAJOR_STEP_MS {
         labels.push((1.0 - age as f32 / span, format!("-{}m", age / 60_000)));
-        age -= LABEL_STEP_MS;
+        age -= MAJOR_STEP_MS;
     }
     labels
 }
@@ -349,19 +349,20 @@ mod tests {
         assert_eq!(ticks[1].1, TickKind::Minor);
         assert_eq!(ticks[3].1, TickKind::Medium);
         assert_eq!(ticks[6].1, TickKind::Major);
-        // Under a minute there is no ruler.
-        assert!(time_ruler(30_000).is_empty());
-        assert!(time_ruler(59_999).is_empty());
+        // Under the 20s axis gate there is no ruler.
+        assert!(time_ruler(19_999).is_empty());
     }
 
     #[test]
-    fn test_time_axis_labels_ten_minutes() {
-        // 25 min of history: labels at the 20- and 10-minute marks.
+    fn test_time_axis_labels_every_minute() {
+        // 25 min of history: "-25m" .. "-1m", the oldest at the left edge.
         let labels = time_axis_labels(1_500_000);
-        assert_eq!(labels.len(), 2);
-        assert_eq!(labels[0].1, "-20m");
-        assert_eq!(labels[1].1, "-10m");
-        // Under 10 minutes: no labels, the ruler still shows strokes.
-        assert!(time_axis_labels(590_000).is_empty());
+        assert_eq!(labels.len(), 25);
+        assert_eq!(labels[0].1, "-25m");
+        assert!(labels[0].0.abs() < 1e-6);
+        assert_eq!(labels[24].1, "-1m");
+        assert!((labels[24].0 - 1.0 + 60.0 / 1500.0).abs() < 1e-6);
+        // Below the axis gate: no labels.
+        assert!(time_axis_labels(19_999).is_empty());
     }
 }
