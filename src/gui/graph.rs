@@ -149,20 +149,27 @@ pub(crate) fn grid_label(bytes: u64) -> String {
     }
 }
 
-/// Ticks for a relative time axis: one every 5 minutes of history, oldest
-/// first, as (fraction of the span from the left, label). Empty while the
-/// span is under a minute — no tick would fit meaningfully.
+/// Ticks for a relative time axis, oldest first, as (fraction of the span
+/// from the left, label). The step widens with the span so the axis stays
+/// readable: 1-minute ticks while the window is short, the 5-minute ticks
+/// once it holds ten minutes. Empty while the span is under a minute.
 pub(crate) fn time_ticks(span_ms: u64) -> Vec<(f32, String)> {
-    const STEP_MS: u64 = 300_000;
+    const FIVE_MIN_MS: u64 = 300_000;
+    const TEN_MIN_MS: u64 = 600_000;
     if span_ms < MIN_AXIS_SPAN_MS {
         return Vec::new();
     }
+    let step_ms = if span_ms >= TEN_MIN_MS {
+        FIVE_MIN_MS
+    } else {
+        60_000
+    };
     let span = span_ms as f32;
-    let mut age = span_ms - span_ms % STEP_MS;
+    let mut age = span_ms - span_ms % step_ms;
     let mut ticks = Vec::new();
-    while age >= STEP_MS {
+    while age >= step_ms {
         ticks.push((1.0 - age as f32 / span, format!("-{}m", age / 60_000)));
-        age -= STEP_MS;
+        age -= step_ms;
     }
     ticks
 }
@@ -291,8 +298,8 @@ mod tests {
     }
 
     #[test]
-    fn test_time_ticks_five_minutes() {
-        // 15 min of history: ticks at the 15/10/5-minute marks, oldest first.
+    fn test_time_ticks_adaptive() {
+        // 15 min of history: 5-minute ticks at the 15/10/5-minute marks.
         let ticks = time_ticks(900_000);
         assert_eq!(ticks.len(), 3);
         assert_eq!(ticks[0].1, "-15m");
@@ -305,6 +312,11 @@ mod tests {
         let ticks = time_ticks(940_000);
         assert_eq!(ticks[0].1, "-15m");
         assert!((ticks[0].0 - 40.0 / 940.0).abs() < 1e-6);
+        // Short windows step down to 1-minute ticks so the axis appears early.
+        let ticks = time_ticks(120_000);
+        assert_eq!(ticks.len(), 2);
+        assert_eq!(ticks[0].1, "-2m");
+        assert_eq!(ticks[1].1, "-1m");
         // Under a minute of history there is no room for a tick.
         assert!(time_ticks(30_000).is_empty());
         assert!(time_ticks(59_999).is_empty());
