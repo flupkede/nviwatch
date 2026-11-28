@@ -2,7 +2,7 @@
 
 use gpui::{
     Context, Div, PathBuilder, Pixels, Render, Rgba, SharedString, Stateful, Window, canvas, div,
-    point, prelude::*, px, relative, rgb,
+    point, prelude::*, px, rgb,
 };
 
 use super::GpuMonitor;
@@ -364,37 +364,25 @@ fn render_small_graphs(
         )
 }
 
-/// Relative-time axis under a graph: 5-minute ticks ("-15m" …) positioned at
-/// their age's fraction of the sample span, "now" pinned at the right edge.
-/// Empty (no ticks) while the history is under a minute.
+/// Relative-time axis under a graph: tick labels ("−5m" …) spread across
+/// Relative-time axis under a graph: tick labels ("−5m" …) spread across
+/// the width with "now" at the right edge. A flex row with justify_between
+/// — absolute positioning proved invisible in gpui. Empty (just "now")
+/// while the history is under a minute.
 fn time_axis(sample_count: usize, watch_ms: u64) -> Div {
-    let mut axis = div().relative().h(px(14.)).w_full();
-    let span_ms = sample_count.saturating_sub(1) as u64 * watch_ms;
-    if span_ms < super::graph::MIN_AXIS_SPAN_MS {
-        return axis;
-    }
-    for (frac, label) in time_ticks(span_ms) {
-        let cell = div()
-            .absolute()
-            .bottom_0()
-            .text_xs()
-            .text_color(rgb(DIM))
-            .child(label);
-        if frac < 0.02 {
-            axis = axis.child(cell.left_0());
-        } else if frac <= 0.92 {
-            axis = axis.child(cell.left(relative(frac)).ml(px(-12.)));
+    let mut axis = div()
+        .flex()
+        .justify_between()
+        .h(px(14.))
+        .w_full()
+        .text_xs()
+        .text_color(rgb(DIM));
+    if sample_count.saturating_sub(1) as u64 * watch_ms >= super::graph::MIN_AXIS_SPAN_MS {
+        for (_, label) in time_ticks(sample_count.saturating_sub(1) as u64 * watch_ms) {
+            axis = axis.child(label);
         }
     }
-    axis.child(
-        div()
-            .absolute()
-            .right_0()
-            .bottom_0()
-            .text_xs()
-            .text_color(rgb(DIM))
-            .child("now"),
-    )
+    axis.child("now")
 }
 
 fn paint_area(
