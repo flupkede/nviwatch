@@ -80,7 +80,7 @@ impl Render for GpuMonitor {
                 .get(gpu.index)
                 .map(|ring| ring.iter().copied().collect())
                 .unwrap_or_default();
-            root = root.child(render_gpu_card(gpu, &samples, self.watch_ms));
+            root = root.child(render_gpu_card(gpu, &samples));
         }
 
         let rows = self.process_rows();
@@ -115,11 +115,7 @@ impl Render for GpuMonitor {
     }
 }
 
-fn render_gpu_card(
-    gpu: &super::GpuSnapshot,
-    samples: &[MemSample],
-    watch_ms: u64,
-) -> impl IntoElement {
+fn render_gpu_card(gpu: &super::GpuSnapshot, samples: &[MemSample]) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
@@ -157,8 +153,8 @@ fn render_gpu_card(
                 ))),
         )
         .child(render_memory_graph(samples))
-        .child(time_axis(samples.len(), watch_ms))
-        .child(render_small_graphs(gpu, samples, watch_ms))
+        .child(time_axis(samples))
+        .child(render_small_graphs(gpu, samples))
 }
 
 /// Stacked VRAM graph: video (bottom), LLM, other — with 500MiB gridlines,
@@ -279,11 +275,7 @@ fn paint_stacked(bounds: gpui::Bounds<gpui::Pixels>, samples: &[MemSample], wind
 /// Utilization and power side by side under the memory graph, both plotted
 /// as a percentage of a stable ceiling — utilization of 100%, power of the
 /// enforced power limit — so the axis never jumps as usage swings.
-fn render_small_graphs(
-    gpu: &super::GpuSnapshot,
-    samples: &[MemSample],
-    watch_ms: u64,
-) -> impl IntoElement {
+fn render_small_graphs(gpu: &super::GpuSnapshot, samples: &[MemSample]) -> impl IntoElement {
     let util: Vec<f32> = samples.iter().map(|s| s.util as f32).collect();
     let power_max = if gpu.power_limit > 0 {
         gpu.power_limit as f32
@@ -329,7 +321,7 @@ fn render_small_graphs(
                         .size_full(),
                     ),
                 )
-                .child(time_axis(samples.len(), watch_ms))
+                .child(time_axis(samples))
                 .child(div().text_xs().text_color(rgb(DIM)).child("utilization %")),
         )
         .child(
@@ -350,7 +342,7 @@ fn render_small_graphs(
                         .size_full(),
                     ),
                 )
-                .child(time_axis(samples.len(), watch_ms))
+                .child(time_axis(samples))
                 .child(
                     div()
                         .text_xs()
@@ -373,7 +365,13 @@ fn render_small_graphs(
 /// over its label ("-5m"), spread across the width with "now" at the right
 /// edge. A flex row with justify_between — absolute positioning proved
 /// invisible in gpui. Just "now" while the history is under a minute.
-fn time_axis(sample_count: usize, watch_ms: u64) -> Div {
+/// Relative-time axis under a graph: each tick is a small vertical stroke
+/// over its label ("-5m"), spread across the width with "now" at the right
+/// edge. A flex row with justify_between — absolute positioning proved
+/// invisible in gpui. Just "now" while the history is under a minute.
+/// The span comes from the samples' real capture stamps: the poll cadence
+/// varies with enumeration cost, so sample count × interval understates it.
+fn time_axis(samples: &[MemSample]) -> Div {
     let mut axis = div()
         .flex()
         .justify_between()
@@ -381,16 +379,19 @@ fn time_axis(sample_count: usize, watch_ms: u64) -> Div {
         .w_full()
         .text_xs()
         .text_color(rgb(DIM));
-    if sample_count.saturating_sub(1) as u64 * watch_ms >= super::graph::MIN_AXIS_SPAN_MS {
-        for (_, label) in time_ticks(sample_count.saturating_sub(1) as u64 * watch_ms) {
-            axis = axis.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(div().w(px(1.)).h(px(6.)).bg(rgb(DIM)))
-                    .child(label),
-            );
+    if let (Some(first), Some(last)) = (samples.first(), samples.last()) {
+        let span_ms = last.at.saturating_sub(first.at);
+        if span_ms >= super::graph::MIN_AXIS_SPAN_MS {
+            for (_, label) in time_ticks(span_ms) {
+                axis = axis.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(div().w(px(1.)).h(px(6.)).bg(rgb(DIM)))
+                        .child(label),
+                );
+            }
         }
     }
     axis.child("now")

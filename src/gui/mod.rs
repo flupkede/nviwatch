@@ -250,8 +250,6 @@ pub(crate) struct GpuMonitor {
     pub(crate) sort_asc: bool,
     /// Last kill outcome for the footer: (text, ok).
     pub(crate) last_message: Option<(String, bool)>,
-    /// Poll interval in ms — the per-sample time step of the history graphs.
-    pub(crate) watch_ms: u64,
     /// Scroll state of the process list — paints the scrollbar thumb and
     /// keeps the keyboard selection in view.
     pub(crate) list_scroll: gpui::ScrollHandle,
@@ -450,7 +448,6 @@ pub(crate) fn run(nvml: Nvml, watch_ms: u64) -> Result<()> {
                         sort_key: SortKey::Memory,
                         sort_asc: false,
                         last_message: None,
-                        watch_ms,
                         list_scroll: gpui::ScrollHandle::new(),
                     };
                     view.start_drain(cx);
@@ -532,7 +529,6 @@ mod tests {
             sort_key: SortKey::Memory,
             sort_asc: false,
             last_message: None,
-            watch_ms: 300,
             list_scroll: gpui::ScrollHandle::new(),
         };
         let rows = view.process_rows();
@@ -580,7 +576,6 @@ mod tests {
             sort_key: SortKey::Memory,
             sort_asc: false,
             last_message: None,
-            watch_ms: 300,
             list_scroll: gpui::ScrollHandle::new(),
         };
         // New column starts ascending (memory is the descending exception).
@@ -652,7 +647,6 @@ mod tests {
             sort_key: SortKey::Pid,
             sort_asc: true,
             last_message: None,
-            watch_ms: 300,
             list_scroll: gpui::ScrollHandle::new(),
         }
     }

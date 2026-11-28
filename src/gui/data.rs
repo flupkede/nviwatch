@@ -68,11 +68,22 @@ pub(crate) struct MemSample {
     pub other: u64,
     pub util: u32,
     pub power: u32,
+    /// Wall-clock capture time (ms since the epoch) — the poll cadence
+    /// varies with enumeration cost, so the time axis uses real stamps.
+    pub at: u64,
 }
 
 /// ~15 min of samples at the default 300ms poll — long enough for the
 /// 5-minute ticks of the time axis to mean something.
 pub(crate) const HISTORY_CAP: usize = 3000;
+
+/// Wall-clock now in ms since the epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 /// Append one sample per GPU index, dropping the oldest beyond `HISTORY_CAP`.
 pub(crate) fn push_samples(
@@ -90,6 +101,7 @@ pub(crate) fn push_samples(
             other,
             util: gpu.utilization,
             power: gpu.power_usage,
+            at: now_ms(),
         };
         if history.len() <= gpu.index {
             history.resize(gpu.index + 1, VecDeque::new());

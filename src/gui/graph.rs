@@ -186,6 +186,7 @@ mod tests {
             other,
             util: 0,
             power: 0,
+            at: 0,
         }
     }
 
