@@ -2,13 +2,15 @@
 
 use gpui::{
     Context, Div, PathBuilder, Pixels, Render, Rgba, SharedString, Stateful, Window, canvas, div,
-    point, prelude::*, px, rgb,
+    point, prelude::*, px, relative, rgb,
 };
 
 use super::GpuMonitor;
 use super::data::{MemSample, ProcKind, SortKey};
 use super::format_memory;
-use super::graph::{area_geometry, grid_label, grid_labels, grid_ticks, stacked_geometry};
+use super::graph::{
+    area_geometry, grid_label, grid_labels, grid_ticks, stacked_geometry, time_ticks,
+};
 
 const BG: u32 = 0x0e1116;
 const CARD: u32 = 0x161b22;
@@ -78,7 +80,7 @@ impl Render for GpuMonitor {
                 .get(gpu.index)
                 .map(|ring| ring.iter().copied().collect())
                 .unwrap_or_default();
-            root = root.child(render_gpu_card(gpu, &samples));
+            root = root.child(render_gpu_card(gpu, &samples, self.watch_ms));
         }
 
         let rows = self.process_rows();
@@ -113,7 +115,11 @@ impl Render for GpuMonitor {
     }
 }
 
-fn render_gpu_card(gpu: &super::GpuSnapshot, samples: &[MemSample]) -> impl IntoElement {
+fn render_gpu_card(
+    gpu: &super::GpuSnapshot,
+    samples: &[MemSample],
+    watch_ms: u64,
+) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
@@ -151,7 +157,8 @@ fn render_gpu_card(gpu: &super::GpuSnapshot, samples: &[MemSample]) -> impl Into
                 ))),
         )
         .child(render_memory_graph(samples))
-        .child(render_small_graphs(gpu, samples))
+        .child(time_axis(samples.len(), watch_ms))
+        .child(render_small_graphs(gpu, samples, watch_ms))
 }
 
 /// Stacked VRAM graph: video (bottom), LLM, other — with 500MiB gridlines,
@@ -272,7 +279,11 @@ fn paint_stacked(bounds: gpui::Bounds<gpui::Pixels>, samples: &[MemSample], wind
 /// Utilization and power side by side under the memory graph, both plotted
 /// as a percentage of a stable ceiling — utilization of 100%, power of the
 /// enforced power limit — so the axis never jumps as usage swings.
-fn render_small_graphs(gpu: &super::GpuSnapshot, samples: &[MemSample]) -> impl IntoElement {
+fn render_small_graphs(
+    gpu: &super::GpuSnapshot,
+    samples: &[MemSample],
+    watch_ms: u64,
+) -> impl IntoElement {
     let util: Vec<f32> = samples.iter().map(|s| s.util as f32).collect();
     let power_max = if gpu.power_limit > 0 {
         gpu.power_limit as f32
@@ -318,6 +329,7 @@ fn render_small_graphs(gpu: &super::GpuSnapshot, samples: &[MemSample]) -> impl 
                         .size_full(),
                     ),
                 )
+                .child(time_axis(samples.len(), watch_ms))
                 .child(div().text_xs().text_color(rgb(DIM)).child("utilization %")),
         )
         .child(
@@ -338,6 +350,7 @@ fn render_small_graphs(gpu: &super::GpuSnapshot, samples: &[MemSample]) -> impl 
                         .size_full(),
                     ),
                 )
+                .child(time_axis(samples.len(), watch_ms))
                 .child(
                     div()
                         .text_xs()
@@ -349,6 +362,39 @@ fn render_small_graphs(gpu: &super::GpuSnapshot, samples: &[MemSample]) -> impl 
                         }),
                 ),
         )
+}
+
+/// Relative-time axis under a graph: 5-minute ticks ("-15m" …) positioned at
+/// their age's fraction of the sample span, "now" pinned at the right edge.
+/// Empty (no ticks) while the history is under a minute.
+fn time_axis(sample_count: usize, watch_ms: u64) -> Div {
+    let mut axis = div().relative().h(px(14.)).w_full();
+    let span_ms = sample_count.saturating_sub(1) as u64 * watch_ms;
+    if span_ms < super::graph::MIN_AXIS_SPAN_MS {
+        return axis;
+    }
+    for (frac, label) in time_ticks(span_ms) {
+        let cell = div()
+            .absolute()
+            .bottom_0()
+            .text_xs()
+            .text_color(rgb(DIM))
+            .child(label);
+        if frac < 0.02 {
+            axis = axis.child(cell.left_0());
+        } else if frac <= 0.92 {
+            axis = axis.child(cell.left(relative(frac)).ml(px(-12.)));
+        }
+    }
+    axis.child(
+        div()
+            .absolute()
+            .right_0()
+            .bottom_0()
+            .text_xs()
+            .text_color(rgb(DIM))
+            .child("now"),
+    )
 }
 
 fn paint_area(

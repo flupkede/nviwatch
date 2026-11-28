@@ -70,8 +70,9 @@ pub(crate) struct MemSample {
     pub power: u32,
 }
 
-/// ~72s of samples at the default 300ms poll.
-pub(crate) const HISTORY_CAP: usize = 240;
+/// ~15 min of samples at the default 300ms poll — long enough for the
+/// 5-minute ticks of the time axis to mean something.
+pub(crate) const HISTORY_CAP: usize = 3000;
 
 /// Append one sample per GPU index, dropping the oldest beyond `HISTORY_CAP`.
 pub(crate) fn push_samples(

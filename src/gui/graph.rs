@@ -114,6 +114,8 @@ pub(crate) fn area_geometry(
 
 /// Gridline spacing on the memory graph: 500 MiB steps.
 pub(crate) const GRID_STEP: u64 = 500 * 1_048_576;
+/// Shortest history span that gets a time axis — below it no tick fits.
+pub(crate) const MIN_AXIS_SPAN_MS: u64 = 60_000;
 const GIB: u64 = 1_048_576 * 1024;
 
 /// Gridline values below `y_max` (the top edge itself carries no line).
@@ -145,6 +147,24 @@ pub(crate) fn grid_label(bytes: u64) -> String {
     } else {
         format!("{}M", bytes / 1_048_576)
     }
+}
+
+/// Ticks for a relative time axis: one every 5 minutes of history, oldest
+/// first, as (fraction of the span from the left, label). Empty while the
+/// span is under a minute — no tick would fit meaningfully.
+pub(crate) fn time_ticks(span_ms: u64) -> Vec<(f32, String)> {
+    const STEP_MS: u64 = 300_000;
+    if span_ms < MIN_AXIS_SPAN_MS {
+        return Vec::new();
+    }
+    let span = span_ms as f32;
+    let mut age = span_ms - span_ms % STEP_MS;
+    let mut ticks = Vec::new();
+    while age >= STEP_MS {
+        ticks.push((1.0 - age as f32 / span, format!("-{}m", age / 60_000)));
+        age -= STEP_MS;
+    }
+    ticks
 }
 
 #[cfg(test)]
@@ -268,5 +288,25 @@ mod tests {
         assert_eq!(grid_label(gib), "1");
         assert_eq!(grid_label(GRID_STEP), "500M");
         assert_eq!(grid_label(gib / 2), "512M");
+    }
+
+    #[test]
+    fn test_time_ticks_five_minutes() {
+        // 15 min of history: ticks at the 15/10/5-minute marks, oldest first.
+        let ticks = time_ticks(900_000);
+        assert_eq!(ticks.len(), 3);
+        assert_eq!(ticks[0].1, "-15m");
+        assert_eq!(ticks[1].1, "-10m");
+        assert_eq!(ticks[2].1, "-5m");
+        assert!(ticks[0].0.abs() < 1e-6);
+        assert!((ticks[1].0 - 1.0 / 3.0).abs() < 1e-6);
+        assert!((ticks[2].0 - 2.0 / 3.0).abs() < 1e-6);
+        // A partial span rounds the oldest tick down to a full step.
+        let ticks = time_ticks(940_000);
+        assert_eq!(ticks[0].1, "-15m");
+        assert!((ticks[0].0 - 40.0 / 940.0).abs() < 1e-6);
+        // Under a minute of history there is no room for a tick.
+        assert!(time_ticks(30_000).is_empty());
+        assert!(time_ticks(59_999).is_empty());
     }
 }
