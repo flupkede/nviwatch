@@ -196,14 +196,25 @@ pub(crate) fn time_ruler(span_ms: u64) -> Vec<(f32, TickKind)> {
     ticks
 }
 
-/// Labeled marks for a span: one per minute of history, oldest first, as
-/// (fraction of the span from the left, "-Nm" label) — the numbers sit
-/// under the major strokes. Empty while the span is under the axis gate.
+/// Labeled marks for a span: one per minute of history ("-25m" … "-1m"),
+/// oldest first, as (fraction of the span from the left, label) — the
+/// numbers sit under the major strokes. While the span is under a minute
+/// the scale switches to 10-second marks labeled in seconds, so the young
+/// window still reads as a scale. Empty under the axis gate.
 pub(crate) fn time_axis_labels(span_ms: u64) -> Vec<(f32, String)> {
     if span_ms < MIN_AXIS_SPAN_MS {
         return Vec::new();
     }
     let span = span_ms as f32;
+    if span_ms < MAJOR_STEP_MS {
+        let mut age = span_ms - span_ms % MINOR_STEP_MS;
+        let mut labels = Vec::new();
+        while age >= MINOR_STEP_MS {
+            labels.push((1.0 - age as f32 / span, format!("-{}s", age / 1_000)));
+            age -= MINOR_STEP_MS;
+        }
+        return labels;
+    }
     let mut age = span_ms - span_ms % MAJOR_STEP_MS;
     let mut labels = Vec::new();
     while age >= MAJOR_STEP_MS {
@@ -362,6 +373,15 @@ mod tests {
         assert!(labels[0].0.abs() < 1e-6);
         assert_eq!(labels[24].1, "-1m");
         assert!((labels[24].0 - 1.0 + 60.0 / 1500.0).abs() < 1e-6);
+        // Exactly one minute: the seconds scale just gave way to "-1m".
+        let labels = time_axis_labels(60_000);
+        assert_eq!(labels.len(), 1);
+        assert_eq!(labels[0].1, "-1m");
+        // Under a minute: 10-second marks labeled in seconds.
+        let labels = time_axis_labels(45_000);
+        assert_eq!(labels.len(), 4);
+        assert_eq!(labels[0].1, "-40s");
+        assert_eq!(labels[3].1, "-10s");
         // Below the axis gate: no labels.
         assert!(time_axis_labels(19_999).is_empty());
     }
