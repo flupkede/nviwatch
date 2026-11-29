@@ -26,9 +26,12 @@ pub(crate) struct GpuProc {
 
 /// Process-name fragments that indicate an LLM runtime. Separators are
 /// stripped from the name before matching, so "LM Studio" hits `lmstudio`.
+/// Generic launchers (`python`, `pythonw`) count as compute: CUDA work from
+/// a Python process (faster-whisper, torch) is LLM-shaped, and a Python
+/// process doing plain graphics rendering is rare.
 const LLM_NAME_HINTS: &[&str] = &[
     "ollama", "llama", "vllm", "lmstudio", "kobold", "exllama", "gpt4all", "tabby", "comfyui",
-    "sglang", "msty",
+    "sglang", "msty", "python", "whisper",
 ];
 
 /// Name-based classification. NVML's compute/graphics lists cannot decide
@@ -136,6 +139,9 @@ mod tests {
         assert_eq!(classify_by_name("llama-server"), ProcKind::Compute);
         assert_eq!(classify_by_name("LM Studio.exe"), ProcKind::Compute);
         assert_eq!(classify_by_name("vllm serve"), ProcKind::Compute);
+        // Generic Python launchers running CUDA work (faster-whisper, torch).
+        assert_eq!(classify_by_name("pythonw.exe"), ProcKind::Compute);
+        assert_eq!(classify_by_name("whisper-writer.exe"), ProcKind::Compute);
     }
 
     #[test]
