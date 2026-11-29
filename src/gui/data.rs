@@ -33,19 +33,30 @@ const LLM_NAME_HINTS: &[&str] = &[
     "sglang", "msty", "whisper",
 ];
 
-/// Name-based classification. NVML's compute/graphics lists cannot decide
-/// this on WDDM — both contain every GPU process — so the display name does.
-pub(crate) fn classify_by_name(name: &str) -> ProcKind {
-    let normalized: String = name
-        .to_lowercase()
-        .chars()
-        .filter(|c| !matches!(c, ' ' | '-' | '_' | '.'))
-        .collect();
-    if LLM_NAME_HINTS.iter().any(|hint| normalized.contains(hint)) {
-        ProcKind::Compute
-    } else {
-        ProcKind::Graphics
+/// Name-based classification with a command-line fallback. NVML's
+/// compute/graphics lists cannot decide this on WDDM — both contain every
+/// pid — so the display name decides, and when a generic interpreter
+/// (`pythonw.exe`) launches a model runtime, the command line does.
+pub(crate) fn classify(name: &str, cmd: &str) -> ProcKind {
+    let normalize = |s: &str| -> String {
+        s.to_lowercase()
+            .chars()
+            .filter(|c| !matches!(c, ' ' | '-' | '_' | '.'))
+            .collect()
+    };
+    if LLM_NAME_HINTS
+        .iter()
+        .any(|hint| normalize(name).contains(hint))
+    {
+        return ProcKind::Compute;
     }
+    if LLM_NAME_HINTS
+        .iter()
+        .any(|hint| normalize(cmd).contains(hint))
+    {
+        return ProcKind::Compute;
+    }
+    ProcKind::Graphics
 }
 
 /// Column the process list is sorted by (clickable headers).
@@ -133,24 +144,37 @@ mod tests {
 
     #[test]
     fn test_classify_by_name_llm_hints() {
-        assert_eq!(classify_by_name("ollama"), ProcKind::Compute);
-        assert_eq!(classify_by_name("Ollama.exe"), ProcKind::Compute);
-        assert_eq!(classify_by_name("llama-server"), ProcKind::Compute);
-        assert_eq!(classify_by_name("LM Studio.exe"), ProcKind::Compute);
-        assert_eq!(classify_by_name("vllm serve"), ProcKind::Compute);
+        assert_eq!(classify("ollama", ""), ProcKind::Compute);
+        assert_eq!(classify("Ollama.exe", ""), ProcKind::Compute);
+        assert_eq!(classify("llama-server", ""), ProcKind::Compute);
+        assert_eq!(classify("LM Studio.exe", ""), ProcKind::Compute);
+        assert_eq!(classify("vllm serve", ""), ProcKind::Compute);
         // Model runtimes count even under a generic launcher; a plain
         // python process does not.
-        assert_eq!(classify_by_name("whisper-writer.exe"), ProcKind::Compute);
-        assert_eq!(classify_by_name("pythonw.exe"), ProcKind::Graphics);
+        assert_eq!(classify("whisper-writer.exe", ""), ProcKind::Compute);
+        assert_eq!(classify("pythonw.exe", ""), ProcKind::Graphics);
+        // A generic interpreter is compute only when its command line names
+        // a model runtime — whisper-writer's venv path does.
+        assert_eq!(
+            classify(
+                "pythonw.exe",
+                r"C:\tools\whisper-writer\.venv\Scripts\pythonw.exe -m whisper_writer"
+            ),
+            ProcKind::Compute
+        );
+        assert_eq!(
+            classify("pythonw.exe", r"C:\tools\myscript.py"),
+            ProcKind::Graphics
+        );
     }
 
     #[test]
     fn test_classify_by_name_defaults_graphics() {
-        assert_eq!(classify_by_name("chrome.exe"), ProcKind::Graphics);
-        assert_eq!(classify_by_name("explorer.EXE"), ProcKind::Graphics);
-        assert_eq!(classify_by_name(""), ProcKind::Graphics);
+        assert_eq!(classify("chrome.exe", ""), ProcKind::Graphics);
+        assert_eq!(classify("explorer.EXE", ""), ProcKind::Graphics);
+        assert_eq!(classify("", ""), ProcKind::Graphics);
         // Substring must not fire inside unrelated words.
-        assert_eq!(classify_by_name("collimator"), ProcKind::Graphics);
+        assert_eq!(classify("collimator", ""), ProcKind::Graphics);
     }
 
     #[test]

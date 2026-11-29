@@ -22,7 +22,7 @@ use nvml::enum_wrappers::device::{Clock, TemperatureSensor};
 use nvml::struct_wrappers::device::{ProcessInfo, ProcessUtilizationSample};
 
 use crate::Result;
-use crate::utils::system::get_process_name;
+use crate::utils::system::get_process_name_and_cmd;
 use data::{GpuProc, MemSample, ProcKind, SortKey, push_samples};
 
 actions!(nviwatch, [Quit, SelectUp, SelectDown, KillSelected]);
@@ -71,7 +71,7 @@ fn enrich_with(
     union_pids(&compute, &graphics)
         .into_iter()
         .filter_map(|pid| {
-            let name = get_process_name(pid)?;
+            let (name, cmd) = get_process_name_and_cmd(pid)?;
             Some(GpuProc {
                 pid,
                 used_gpu_memory: vram
@@ -79,7 +79,7 @@ fn enrich_with(
                     .copied()
                     .or_else(|| nvml_mem.get(&pid).copied())
                     .unwrap_or(0),
-                kind: data::classify_by_name(&name),
+                kind: data::classify(&name, &cmd),
                 name,
                 sm_util: utils.get(&pid).copied(),
             })

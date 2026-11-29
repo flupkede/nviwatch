@@ -7,18 +7,19 @@ mod imp {
 
     /// Executable name for a pid (GUI process list). argv[0]'s file name
     /// survives spaced install paths; falls back to comm, then `[pid]`.
-    pub fn get_process_name(pid: u32) -> Option<String> {
+    /// The full command line rides along: classification needs it to spot
+    /// model runtimes launched through generic interpreters.
+    pub fn get_process_name_and_cmd(pid: u32) -> Option<(String, String)> {
         let process = Process::new(pid as i32).ok()?;
-        let name = process
-            .cmdline()
-            .ok()
-            .and_then(|cmd| cmd.into_iter().next())
-            .map(|argv0| argv0.rsplit('/').next().unwrap_or(&argv0).to_string())
+        let cmdline = process.cmdline().unwrap_or_default();
+        let name = cmdline
+            .first()
+            .map(|argv0| argv0.rsplit('/').next().unwrap_or(argv0).to_string())
             .filter(|n| !n.is_empty())
             .or_else(|| process.stat().ok().map(|stat| stat.comm))
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| format!("[{pid}]"));
-        Some(name)
+        Some((name, cmdline.join(" ")))
     }
 
     pub fn kill_selected_process(pid: u32, command: &str) -> Result<(), NviError> {
@@ -54,9 +55,12 @@ mod imp {
     }
 
     /// Executable name for a pid, resolved in one probe pass. `Process::name()`
+    /// Executable name for a pid (GUI process list). sysinfo's name
     /// is already the basename, so spaced install paths (`C:\Program Files\...`)
-    /// need no argv parsing. GUI process list only.
-    pub fn get_process_name(pid: u32) -> Option<String> {
+    /// need no argv parsing. GUI process list only. The full command line
+    /// rides along: classification needs it to spot model runtimes launched
+    /// through generic interpreters.
+    pub fn get_process_name_and_cmd(pid: u32) -> Option<(String, String)> {
         PROBE.with_borrow_mut(|system| {
             let sid = Pid::from_u32(pid);
             system.refresh_processes_specifics(
@@ -66,11 +70,18 @@ mod imp {
             );
             let process = system.process(sid)?;
             let name = process.name().to_string_lossy().into_owned();
-            Some(if name.is_empty() {
+            let name = if name.is_empty() {
                 format!("[{pid}]")
             } else {
                 name
-            })
+            };
+            let cmd = process
+                .cmd()
+                .iter()
+                .map(|s| s.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join(" ");
+            Some((name, cmd))
         })
     }
 
