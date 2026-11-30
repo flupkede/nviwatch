@@ -4,6 +4,7 @@
 //! window drains it on a timer loop. NVML stays off the UI executor so a slow
 //! driver call can never stall a frame.
 
+mod cuda;
 mod data;
 mod graph;
 mod render;
@@ -77,10 +78,17 @@ fn enrich_with(
                 .copied()
                 .or_else(|| nvml_mem.get(&pid).copied())
                 .unwrap_or(0);
+            let mut kind = data::classify(&name, &cmd, mem);
+            // A video-classified process with CUDA DLLs mapped is compute:
+            // the module list is the real CUDA signal on WDDM. Only probed
+            // when VRAM is held, so chrome tabs cost no module snapshots.
+            if kind == ProcKind::Graphics && mem > 0 && cuda::loads_cuda(pid) == Some(true) {
+                kind = ProcKind::Compute;
+            }
             Some(GpuProc {
                 pid,
                 used_gpu_memory: mem,
-                kind: data::classify(&name, &cmd, mem),
+                kind,
                 name,
                 sm_util: utils.get(&pid).copied(),
             })
