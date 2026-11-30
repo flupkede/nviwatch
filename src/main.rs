@@ -37,7 +37,7 @@ fn report(text: &str) {
 fn run() -> Result<()> {
     let matches = matches();
 
-    let watch_interval = matches.get_one::<u64>("watch").copied().unwrap_or(300);
+    let watch_interval = matches.get_one::<u64>("watch").copied().unwrap_or(1000);
 
     let nvml = Nvml::init()?;
 
@@ -55,7 +55,7 @@ fn matches() -> clap::ArgMatches {
                 .long("watch")
                 .value_name("MILLISECONDS")
                 .help("Refresh interval in milliseconds")
-                .default_value("300")
+                .default_value("1000")
                 .value_parser(clap::value_parser!(u64))
                 .required(false),
         );

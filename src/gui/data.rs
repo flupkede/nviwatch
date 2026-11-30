@@ -96,7 +96,7 @@ pub(crate) struct MemSample {
     pub at: u64,
 }
 
-/// ~15 min of samples at the default 300ms poll — long enough for the
+/// ~15 min of samples at the default 1s poll — long enough for the
 /// 5-minute ticks of the time axis to mean something.
 pub(crate) const HISTORY_CAP: usize = 3000;
 
