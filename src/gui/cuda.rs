@@ -9,6 +9,9 @@
 
 #[cfg(windows)]
 pub(crate) fn loads_cuda(pid: u32) -> Option<bool> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
@@ -27,6 +30,20 @@ pub(crate) fn loads_cuda(pid: u32) -> Option<bool> {
         "nvrtc",
         "torch_cuda",
     ];
+
+    /// A module snapshot costs ~5-30ms per process and the poller probes
+    /// every VRAM-holding process every poll — uncached that burned a full
+    /// core. CUDA loads within seconds of process start, so a short TTL
+    /// still catches the flip from video to compute.
+    const CACHE_TTL: Duration = Duration::from_secs(5);
+    static CACHE: OnceLock<Mutex<HashMap<u32, (Instant, bool)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(cache) = cache.lock()
+        && let Some((at, hit)) = cache.get(&pid)
+        && at.elapsed() < CACHE_TTL
+    {
+        return Some(*hit);
+    }
 
     let snapshot =
         unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) };
@@ -57,6 +74,9 @@ pub(crate) fn loads_cuda(pid: u32) -> Option<bool> {
             }
         }
         let _ = CloseHandle(snapshot);
+    }
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(pid, (Instant::now(), found));
     }
     Some(found)
 }

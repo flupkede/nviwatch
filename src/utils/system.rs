@@ -60,8 +60,28 @@ mod imp {
     /// need no argv parsing. GUI process list only. The full command line
     /// rides along: classification needs it to spot model runtimes launched
     /// through generic interpreters.
+    ///
+    /// Cached per pid: one sysinfo probe costs ~50ms on Windows (remote
+    /// PEB reads), and the poller asks for every GPU pid on every poll —
+    /// uncached that burned a full core. A command line never changes
+    /// after start; the TTL only bounds pid-reuse staleness.
     pub fn get_process_name_and_cmd(pid: u32) -> Option<(String, String)> {
-        PROBE.with_borrow_mut(|system| {
+        use std::collections::HashMap;
+        use std::sync::{Mutex, OnceLock};
+        use std::time::{Duration, Instant};
+
+        const CACHE_TTL: Duration = Duration::from_secs(30);
+        type CacheEntry = (Instant, (String, String));
+        static CACHE: OnceLock<Mutex<HashMap<u32, CacheEntry>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(cache) = cache.lock()
+            && let Some((at, hit)) = cache.get(&pid)
+            && at.elapsed() < CACHE_TTL
+        {
+            return Some(hit.clone());
+        }
+
+        let resolved = PROBE.with_borrow_mut(|system| {
             let sid = Pid::from_u32(pid);
             system.refresh_processes_specifics(
                 ProcessesToUpdate::Some(&[sid]),
@@ -82,7 +102,12 @@ mod imp {
                 .collect::<Vec<_>>()
                 .join(" ");
             Some((name, cmd))
-        })
+        })?;
+
+        if let Ok(mut cache) = cache.lock() {
+            cache.insert(pid, (Instant::now(), resolved.clone()));
+        }
+        Some(resolved)
     }
 
     pub fn kill_selected_process(pid: u32, command: &str) -> Result<(), NviError> {
