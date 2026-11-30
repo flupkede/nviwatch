@@ -72,14 +72,15 @@ fn enrich_with(
         .into_iter()
         .filter_map(|pid| {
             let (name, cmd) = get_process_name_and_cmd(pid)?;
+            let mem = vram
+                .get(&pid)
+                .copied()
+                .or_else(|| nvml_mem.get(&pid).copied())
+                .unwrap_or(0);
             Some(GpuProc {
                 pid,
-                used_gpu_memory: vram
-                    .get(&pid)
-                    .copied()
-                    .or_else(|| nvml_mem.get(&pid).copied())
-                    .unwrap_or(0),
-                kind: data::classify(&name, &cmd),
+                used_gpu_memory: mem,
+                kind: data::classify(&name, &cmd, mem),
                 name,
                 sm_util: utils.get(&pid).copied(),
             })

@@ -27,17 +27,23 @@ pub(crate) struct GpuProc {
 /// Process-name fragments that indicate an LLM runtime. Separators are
 /// stripped from the name before matching, so "LM Studio" hits `lmstudio`.
 /// Generic launchers do not count: a plain python process is video unless
-/// it names a model runtime (whisper, comfyui, ...).
+/// it names a model runtime (whisper, comfyui, ...) or holds real VRAM.
 const LLM_NAME_HINTS: &[&str] = &[
     "ollama", "llama", "vllm", "lmstudio", "kobold", "exllama", "gpt4all", "tabby", "comfyui",
     "sglang", "msty", "whisper",
 ];
 
-/// Name-based classification with a command-line fallback. NVML's
+/// A generic interpreter whose name and command line name no runtime is
+/// still compute once it holds this much VRAM — that much dedicated
+/// memory on a python process is CUDA work (faster-whisper), not video.
+/// Helper pythonnet processes (FlowLauncher plugins) sit at zero.
+const INTERPRETER_VRAM_MIN: u64 = 256 * 1_048_576;
+
+/// Name- and command-line-based classification with a VRAM fallback. NVML's
 /// compute/graphics lists cannot decide this on WDDM — both contain every
-/// pid — so the display name decides, and when a generic interpreter
-/// (`pythonw.exe`) launches a model runtime, the command line does.
-pub(crate) fn classify(name: &str, cmd: &str) -> ProcKind {
+/// pid — so the display name decides, then the command line, and a generic
+/// interpreter (`pythonw.exe`) holding real VRAM is compute anyway.
+pub(crate) fn classify(name: &str, cmd: &str, vram_bytes: u64) -> ProcKind {
     let normalize = |s: &str| -> String {
         s.to_lowercase()
             .chars()
@@ -54,6 +60,10 @@ pub(crate) fn classify(name: &str, cmd: &str) -> ProcKind {
         .iter()
         .any(|hint| normalize(cmd).contains(hint))
     {
+        return ProcKind::Compute;
+    }
+    let is_interpreter = normalize(name).starts_with("python");
+    if is_interpreter && vram_bytes >= INTERPRETER_VRAM_MIN {
         return ProcKind::Compute;
     }
     ProcKind::Graphics
@@ -144,37 +154,52 @@ mod tests {
 
     #[test]
     fn test_classify_by_name_llm_hints() {
-        assert_eq!(classify("ollama", ""), ProcKind::Compute);
-        assert_eq!(classify("Ollama.exe", ""), ProcKind::Compute);
-        assert_eq!(classify("llama-server", ""), ProcKind::Compute);
-        assert_eq!(classify("LM Studio.exe", ""), ProcKind::Compute);
-        assert_eq!(classify("vllm serve", ""), ProcKind::Compute);
+        assert_eq!(classify("ollama", "", 0), ProcKind::Compute);
+        assert_eq!(classify("Ollama.exe", "", 0), ProcKind::Compute);
+        assert_eq!(classify("llama-server", "", 0), ProcKind::Compute);
+        assert_eq!(classify("LM Studio.exe", "", 0), ProcKind::Compute);
+        assert_eq!(classify("vllm serve", "", 0), ProcKind::Compute);
         // Model runtimes count even under a generic launcher; a plain
         // python process does not.
-        assert_eq!(classify("whisper-writer.exe", ""), ProcKind::Compute);
-        assert_eq!(classify("pythonw.exe", ""), ProcKind::Graphics);
-        // A generic interpreter is compute only when its command line names
-        // a model runtime — whisper-writer's venv path does.
+        assert_eq!(classify("whisper-writer.exe", "", 0), ProcKind::Compute);
+        assert_eq!(classify("pythonw.exe", "", 0), ProcKind::Graphics);
+        // A generic interpreter is compute when its command line names a
+        // model runtime — or when it holds real VRAM (faster-whisper runs
+        // as `pythonw.exe src\main.py`, no hint anywhere in argv).
         assert_eq!(
             classify(
                 "pythonw.exe",
-                r"C:\tools\whisper-writer\.venv\Scripts\pythonw.exe -m whisper_writer"
+                r"C:\tools\whisper-writer\.venv\Scripts\pythonw.exe -m whisper_writer",
+                0
             ),
             ProcKind::Compute
         );
         assert_eq!(
-            classify("pythonw.exe", r"C:\tools\myscript.py"),
+            classify("pythonw.exe", r"pythonw.exe src\main.py", 0),
+            ProcKind::Graphics
+        );
+        assert_eq!(
+            classify(
+                "pythonw.exe",
+                r"pythonw.exe src\main.py",
+                2 * 1_048_576 * 1024
+            ),
+            ProcKind::Compute
+        );
+        // Below the threshold a bare interpreter stays video.
+        assert_eq!(
+            classify("pythonw.exe", "", 255 * 1_048_576),
             ProcKind::Graphics
         );
     }
 
     #[test]
     fn test_classify_by_name_defaults_graphics() {
-        assert_eq!(classify("chrome.exe", ""), ProcKind::Graphics);
-        assert_eq!(classify("explorer.EXE", ""), ProcKind::Graphics);
-        assert_eq!(classify("", ""), ProcKind::Graphics);
+        assert_eq!(classify("chrome.exe", "", 0), ProcKind::Graphics);
+        assert_eq!(classify("explorer.EXE", "", 0), ProcKind::Graphics);
+        assert_eq!(classify("", "", 0), ProcKind::Graphics);
         // Substring must not fire inside unrelated words.
-        assert_eq!(classify("collimator", ""), ProcKind::Graphics);
+        assert_eq!(classify("collimator", "", 0), ProcKind::Graphics);
     }
 
     #[test]
