@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY,
     WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
 };
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 use crate::Result;
 use crate::error::NviError;
@@ -109,8 +109,7 @@ fn setup_and_pump(
                 RegisterWindowMessageW(w!("TaskbarCreated")),
                 Ordering::Relaxed,
             );
-            let hicon = LoadIconW(None, IDI_APPLICATION)
-                .map_err(|e| NviError::Process(format!("tray: icon: {e}")))?;
+            let hicon = app_icon()?;
             add_icon(hwnd, hicon)
         }
     })();
@@ -127,6 +126,21 @@ fn setup_and_pump(
             DispatchMessageW(&msg);
         }
     }
+}
+
+/// The app icon embedded in the exe by build.rs (resource id 1). The
+/// generic application icon is the deliberate fallback: a missing or
+/// unloadable resource degrades the tray's looks, never the monitor.
+fn app_icon() -> Result<HICON> {
+    let hinstance = unsafe { GetModuleHandleW(None) }
+        .map_err(|e| NviError::Process(format!("tray: module handle: {e}")))?;
+    // MAKEINTRESOURCE: the pointer value's low word is the resource id;
+    // build.rs embeds the icon as id 1. ptr::dangling would give the u16
+    // alignment (2) — a different resource — so the cast is required.
+    #[allow(clippy::manual_dangling_ptr)]
+    let resource = unsafe { LoadIconW(Some(HINSTANCE(hinstance.0)), PCWSTR(1usize as *const u16)) };
+    let icon = resource.or_else(|_| unsafe { LoadIconW(None, IDI_APPLICATION) });
+    icon.map_err(|e| NviError::Process(format!("tray: icon: {e}")))
 }
 
 fn add_icon(hwnd: HWND, hicon: HICON) -> Result<()> {
@@ -159,7 +173,7 @@ unsafe extern "system" fn tray_wndproc(
         if taskbar != 0 && msg == taskbar {
             // Explorer restarted; a failed re-add only means the icon stays
             // gone until the next restart, never worth failing the feed on.
-            if let Ok(hicon) = LoadIconW(None, IDI_APPLICATION) {
+            if let Ok(hicon) = app_icon() {
                 let _ = add_icon(hwnd, hicon);
             }
             return LRESULT(0);
