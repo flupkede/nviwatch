@@ -410,6 +410,11 @@ fn paint_time_axis(
     cx: &mut App,
 ) {
     let width = f32::from(bounds.size.width);
+    // A zero-width bounds (first paint after unhide) would make the tick
+    // clamp below panic: clamp(0.0, -1.0).
+    if width < 1.0 {
+        return;
+    }
     let origin = bounds.origin;
     let span = last_at.saturating_sub(first_at);
     let dim = Hsla::from(rgb(DIM));

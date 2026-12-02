@@ -531,7 +531,7 @@ pub(crate) fn run(nvml: Nvml, watch_ms: u64, feed: FeedConfig, start_hidden: boo
     ) = (None, None, None);
 
     Application::new().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1100.), px(780.)), cx);
+        let bounds = Bounds::centered(None, size(px(550.), px(780.)), cx);
         cx.bind_keys([
             KeyBinding::new("q", Quit, Some("GpuMonitor")),
             KeyBinding::new("up", SelectUp, Some("GpuMonitor")),
