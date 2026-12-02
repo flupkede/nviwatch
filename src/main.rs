@@ -14,8 +14,16 @@ use nvml::Nvml;
 pub(crate) type Result<T> = core::result::Result<T, error::NviError>;
 
 fn main() {
-    if let Err(e) = run() {
-        report(&format!("nviwatch: {e}"));
+    let matches = matches();
+    if let Err(e) = run(&matches) {
+        let text = format!("nviwatch: {e}");
+        if matches.get_flag("headless") {
+            // Headless is automation-facing: the exit code is the contract,
+            // a modal box would hang an unattended run.
+            eprintln!("{text}");
+        } else {
+            report(&text);
+        }
         std::process::exit(1);
     }
 }
@@ -38,9 +46,7 @@ fn report(text: &str) {
     eprintln!("{text}");
 }
 
-fn run() -> Result<()> {
-    let matches = matches();
-
+fn run(matches: &clap::ArgMatches) -> Result<()> {
     let watch_interval = matches.get_one::<u64>("watch").copied().unwrap_or(1000);
 
     let nvml = Nvml::init()?;
@@ -113,7 +119,13 @@ fn matches() -> clap::ArgMatches {
     match cmd.try_get_matches() {
         Ok(m) => m,
         Err(e) => {
-            report(&e.to_string());
+            // A headless invocation is automation-facing: never block on a
+            // modal box, even for parse errors that precede flag parsing.
+            if std::env::args().any(|a| a == "--headless") {
+                let _ = e.print();
+            } else {
+                report(&e.to_string());
+            }
             std::process::exit(e.exit_code());
         }
     }

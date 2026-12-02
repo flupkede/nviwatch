@@ -204,6 +204,27 @@ mod tests {
     }
 
     #[test]
+    fn test_proc_json_shape() {
+        let p = GpuProc {
+            pid: 1234,
+            used_gpu_memory: 2 * 1_048_576,
+            kind: ProcKind::Compute,
+            name: "ollama.exe".into(),
+            sm_util: Some(97),
+        };
+        let v: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(v["pid"], 1234);
+        assert_eq!(v["kind"], "compute");
+        assert_eq!(v["sm_util"], 97);
+        assert_eq!(v["used_gpu_memory"], 2 * 1_048_576u64);
+        assert_eq!(
+            serde_json::to_string(&ProcKind::Graphics).unwrap(),
+            "\"graphics\""
+        );
+    }
+
+    #[test]
     fn test_push_samples_grows_and_caps() {
         use crate::gui::GpuSnapshot;
         let mut history: Vec<VecDeque<MemSample>> = Vec::new();
