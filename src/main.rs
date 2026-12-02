@@ -10,7 +10,7 @@ mod utils;
 use std::path::PathBuf;
 
 use clap::builder::ArgPredicate;
-use clap::{Arg, ArgGroup, Command};
+use clap::{Arg, Command};
 use nvml::Nvml;
 
 use crate::error::NviError;
@@ -54,9 +54,9 @@ fn run(matches: &clap::ArgMatches) -> Result<()> {
     validate_mode(matches)?;
     let watch_interval = matches.get_one::<u64>("watch").copied().unwrap_or(1000);
     let headless = matches.get_flag("headless");
-    let tray = matches.get_flag("tray");
+    let start_hidden = matches.get_flag("tray");
     #[cfg(not(windows))]
-    if tray {
+    if start_hidden {
         return Err(crate::error::NviError::Process(
             "tray mode requires windows".into(),
         ));
@@ -74,24 +74,22 @@ fn run(matches: &clap::ArgMatches) -> Result<()> {
             &path,
         );
     }
-    let tray_feed = if tray {
-        #[cfg(windows)]
-        let tray_feed = {
-            let (format, path) = feed_options(matches)?;
-            Some(gui::TrayFeed { format, path })
-        };
-        #[cfg(not(windows))]
-        let tray_feed = None;
-        tray_feed
-    } else {
-        None
-    };
 
-    gui::run(nvml, watch_interval, tray_feed)
+    // Every GUI mode is resident: tray icon, close-to-tray and the status
+    // feed are always active; --tray only starts with the window hidden.
+    let (format, path) = feed_options(matches)?;
+    gui::run(
+        nvml,
+        watch_interval,
+        gui::FeedConfig { format, path },
+        start_hidden,
+    )
 }
 
-/// clap cannot express headless/tray mutual exclusion together with
-/// `requires("headless")`: any conflict on headless waives that requirement.
+/// clap cannot express headless/tray mutual exclusion without waiving
+/// `--once`'s `requires("headless")`: a conflict on the required arg
+/// waives the requirement (clap is_missing_required_ok), so the exclusion
+/// lives here.
 fn validate_mode(matches: &clap::ArgMatches) -> Result<()> {
     if matches.get_flag("headless") && matches.get_flag("tray") {
         return Err(NviError::Process(
@@ -165,16 +163,8 @@ fn command() -> clap::Command {
         .arg(
             Arg::new("tray")
                 .long("tray")
-                .help("Resident in the system tray: monitor + status feed, no window until the tray icon is clicked")
+                .help("Start hidden in the tray; the tray icon and status feed are always active")
                 .action(clap::ArgAction::SetTrue),
-        )
-        // multiple(true): the group anchors `requires("resident")` for the
-        // feed options without making members conflict — an implicit
-        // headless/tray conflict would waive --once's requires("headless").
-        .group(
-            ArgGroup::new("resident")
-                .args(["headless", "tray"])
-                .multiple(true),
         )
         .arg(
             Arg::new("once")
@@ -188,15 +178,13 @@ fn command() -> clap::Command {
                 .long("status-format")
                 .value_name("FORMAT")
                 .help("Status file format: kv or json (default kv)")
-                .value_parser(["kv", "json"])
-                .requires("resident"),
+                .value_parser(["kv", "json"]),
         )
         .arg(
             Arg::new("status-file")
                 .long("status-file")
                 .value_name("PATH")
-                .help("Status file path (default: per-user app data dir)")
-                .requires("resident"),
+                .help("Status file path (default: per-user app data dir)"),
         )
 }
 
@@ -244,13 +232,25 @@ mod tests {
     }
 
     #[test]
-    fn test_headless_only_flags_require_headless() {
-        for arg in ["--once", "--status-format", "--status-file"] {
-            assert!(
-                command().try_get_matches_from(["nviwatch", arg]).is_err(),
-                "{arg} must require --headless"
-            );
-        }
+    fn test_once_requires_headless() {
+        assert!(
+            command()
+                .try_get_matches_from(["nviwatch", "--once"])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn test_feed_options_valid_in_plain_gui() {
+        // The feed is active in every GUI mode, so its options need no
+        // resident flag anymore.
+        let m = command()
+            .try_get_matches_from(["nviwatch", "--status-format", "json"])
+            .unwrap();
+        assert_eq!(
+            m.get_one::<String>("status-format").map(String::as_str),
+            Some("json")
+        );
     }
 
     #[test]
@@ -263,8 +263,8 @@ mod tests {
 
     #[test]
     fn test_headless_and_tray_conflict() {
-        // clap-level: the group no longer conflicts (multiple(true) keeps
-        // --once's requires("headless") unwaived); exclusion is code-level.
+        // Exclusion is code-level: any clap conflict on headless would
+        // waive --once's requires("headless").
         let m = command()
             .try_get_matches_from(["nviwatch", "--headless", "--tray"])
             .unwrap();

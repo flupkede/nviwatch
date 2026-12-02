@@ -15,15 +15,16 @@ gpui GUI for monitoring NVIDIA GPU processes on Windows (WDDM).
 
 ## Tray mode
 
-- `nviwatch --tray` is the resident variant: the collector and the status
-  feed run in one process, the window starts hidden, and the tray icon
-  toggles it (left click) or opens a menu with Open/Quit (right click).
-  Closing the window hides it to the tray; Quit removes the icon (bounded,
-  so a hung Explorer cannot hang the quit). `--headless` and `--tray` are
-  mutually exclusive.
+- Every GUI run is resident: the tray icon is always present — it toggles
+  the window (left click) or opens Open/Quit (right click), closing hides
+  to the tray, and Quit removes the icon (bounded, so a hung Explorer
+  cannot hang the quit). The status feed runs in every GUI mode with the
+  same kv/json contract as `--headless`.
+- `nviwatch --tray` starts with the window hidden — straight into the tray
+  instead of a full window. `--headless` stays GUI-less and mutually
+  exclusive with `--tray`.
 - For autostart put a shortcut to `nviwatch --tray` in `shell:startup`; the
-  feed options (`--status-format`, `--status-file`) work the same as in
-  `--headless`.
+  feed options (`--status-format`, `--status-file`) work in every mode.
 
 ## GPU memory accounting (hybrid graphics)
 

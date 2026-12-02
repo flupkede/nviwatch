@@ -38,8 +38,9 @@ pub(crate) enum GuiCommand {
     Quit,
 }
 
-/// Resident tray-mode feed configuration, resolved from the CLI.
-pub(crate) struct TrayFeed {
+/// Status feed configuration, resolved from the CLI; active in every
+/// GUI mode.
+pub(crate) struct FeedConfig {
     pub(crate) format: headless::StatusFormat,
     pub(crate) path: PathBuf,
 }
@@ -507,21 +508,20 @@ fn format_memory(bytes: u64) -> String {
     }
 }
 
-pub(crate) fn run(nvml: Nvml, watch_ms: u64, tray: Option<TrayFeed>) -> Result<()> {
+pub(crate) fn run(nvml: Nvml, watch_ms: u64, feed: FeedConfig, start_hidden: bool) -> Result<()> {
     let (tx, rx) = channel::<Vec<GpuSnapshot>>();
     std::thread::Builder::new()
         .name("nvml-poller".into())
         .spawn(move || poll_loop(nvml, watch_ms, tx))?;
 
+    // Every GUI mode is resident: the tray icon, close-to-tray and the
+    // feed are always active; start_hidden only skips the initial show.
     #[cfg(windows)]
-    let (hwnd_slot, cmd_rx, tray_hwnd) = match &tray {
-        Some(_) => {
-            let slot = Arc::new(AtomicIsize::new(0));
-            let (cmd_tx, cmd_rx) = channel::<GuiCommand>();
-            let tray_hwnd = crate::tray::spawn(slot.clone(), cmd_tx)?;
-            (Some(slot), Some(cmd_rx), Some(tray_hwnd))
-        }
-        None => (None, None, None),
+    let (hwnd_slot, cmd_rx, tray_hwnd) = {
+        let slot = Arc::new(AtomicIsize::new(0));
+        let (cmd_tx, cmd_rx) = channel::<GuiCommand>();
+        let tray_hwnd = crate::tray::spawn(slot.clone(), cmd_tx)?;
+        (Some(slot), Some(cmd_rx), Some(tray_hwnd))
     };
     #[cfg(not(windows))]
     let (_hwnd_slot, cmd_rx, tray_hwnd): (
@@ -545,7 +545,7 @@ pub(crate) fn run(nvml: Nvml, watch_ms: u64, tray: Option<TrayFeed>) -> Result<(
                     title: Some("nviwatch".into()),
                     ..Default::default()
                 }),
-                show: tray.is_none(),
+                show: !start_hidden,
                 ..Default::default()
             },
             |window, cx| {
@@ -554,12 +554,10 @@ pub(crate) fn run(nvml: Nvml, watch_ms: u64, tray: Option<TrayFeed>) -> Result<(
                     if let Some(slot) = &hwnd_slot {
                         crate::tray::cache_hwnd(window, slot);
                     }
-                    if tray.is_some() {
-                        window.on_window_should_close(cx, |window, _| {
-                            crate::tray::hide_window(window);
-                            false
-                        });
-                    }
+                    window.on_window_should_close(cx, |window, _| {
+                        crate::tray::hide_window(window);
+                        false
+                    });
                 }
                 #[cfg(not(windows))]
                 let _ = (&window, &cx);
@@ -573,9 +571,7 @@ pub(crate) fn run(nvml: Nvml, watch_ms: u64, tray: Option<TrayFeed>) -> Result<(
                         sort_asc: false,
                         last_message: None,
                         list_scroll: gpui::ScrollHandle::new(),
-                        feed: tray
-                            .as_ref()
-                            .map(|f| FeedState::new(f.format, f.path.clone())),
+                        feed: Some(FeedState::new(feed.format, feed.path)),
                         tray_hwnd,
                     };
                     view.start_drain(cx, cmd_rx);
