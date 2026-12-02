@@ -13,6 +13,18 @@ gpui GUI for monitoring NVIDIA GPU processes on Windows (WDDM).
 - The write is atomic (temp+rename), so a Rainmeter skin can read the file
   via Lua FileRead or WebParser at any moment and never see a torn file.
 
+## Tray mode
+
+- `nviwatch --tray` is the resident variant: the collector and the status
+  feed run in one process, the window starts hidden, and the tray icon
+  toggles it (left click) or opens a menu with Open/Quit (right click).
+  Closing the window hides it to the tray; Quit removes the icon (bounded,
+  so a hung Explorer cannot hang the quit). `--headless` and `--tray` are
+  mutually exclusive.
+- For autostart put a shortcut to `nviwatch --tray` in `shell:startup`; the
+  feed options (`--status-format`, `--status-file`) work the same as in
+  `--headless`.
+
 ## GPU memory accounting (hybrid graphics)
 
 - NVML per-process memory reads "NA" on WDDM. Per-process VRAM comes from
