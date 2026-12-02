@@ -72,8 +72,29 @@ fn run(matches: &clap::ArgMatches) -> Result<()> {
     gui::run(nvml, watch_interval)
 }
 
+/// A headless-family invocation is automation-facing: never block on a
+/// modal box, even for parse errors that precede flag parsing. Prefix
+/// match, not equality: clap accepts attached values (`--headless=true`).
+fn headless_intent(mut args: impl Iterator<Item = String>) -> bool {
+    const PREFIXES: [&str; 4] = ["--headless", "--once", "--status-file", "--status-format"];
+    args.any(|a| PREFIXES.iter().any(|p| a.starts_with(p)))
+}
+
 fn matches() -> clap::ArgMatches {
-    let cmd = Command::new("nviwatch")
+    command()
+        .try_get_matches_from(std::env::args_os())
+        .unwrap_or_else(|e| {
+            if headless_intent(std::env::args().skip(1)) {
+                let _ = e.print();
+            } else {
+                report(&e.to_string());
+            }
+            std::process::exit(e.exit_code());
+        })
+}
+
+fn command() -> clap::Command {
+    Command::new("nviwatch")
         .version(env!("CARGO_PKG_VERSION"))
         .author("Manpreet Singh")
         .about("NviWatch: A blazingly fast rust based GUI for managing and monitoring NVIDIA GPU processes")
@@ -115,18 +136,83 @@ fn matches() -> clap::ArgMatches {
                 .value_name("PATH")
                 .help("Status file path (default: per-user app data dir)")
                 .requires("headless"),
-        );
-    match cmd.try_get_matches() {
-        Ok(m) => m,
-        Err(e) => {
-            // A headless invocation is automation-facing: never block on a
-            // modal box, even for parse errors that precede flag parsing.
-            if std::env::args().any(|a| a == "--headless") {
-                let _ = e.print();
-            } else {
-                report(&e.to_string());
-            }
-            std::process::exit(e.exit_code());
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> impl Iterator<Item = String> {
+        list.iter().map(|s| s.to_string())
+    }
+
+    #[test]
+    fn test_headless_intent_covers_attached_values() {
+        assert!(headless_intent(args(&["nviwatch", "--headless"]).skip(1)));
+        assert!(headless_intent(
+            args(&["nviwatch", "--headless=true"]).skip(1)
+        ));
+        assert!(headless_intent(args(&["nviwatch", "--once"]).skip(1)));
+        assert!(!headless_intent(
+            args(&["nviwatch", "--watch", "1000"]).skip(1)
+        ));
+    }
+
+    #[test]
+    fn test_headless_default_watch_is_5000() {
+        let m = command()
+            .try_get_matches_from(["nviwatch", "--headless"])
+            .unwrap();
+        assert_eq!(m.get_one::<u64>("watch").copied(), Some(5000));
+    }
+
+    #[test]
+    fn test_gui_default_watch_is_1000() {
+        let m = command().try_get_matches_from(["nviwatch"]).unwrap();
+        assert_eq!(m.get_one::<u64>("watch").copied(), Some(1000));
+    }
+
+    #[test]
+    fn test_explicit_watch_wins_over_headless_default() {
+        let m = command()
+            .try_get_matches_from(["nviwatch", "--headless", "--watch", "250"])
+            .unwrap();
+        assert_eq!(m.get_one::<u64>("watch").copied(), Some(250));
+    }
+
+    #[test]
+    fn test_headless_only_flags_require_headless() {
+        for arg in ["--once", "--status-format", "--status-file"] {
+            assert!(
+                command().try_get_matches_from(["nviwatch", arg]).is_err(),
+                "{arg} must require --headless"
+            );
         }
+    }
+
+    #[test]
+    fn test_headless_flags_parse_with_headless() {
+        let m = command()
+            .try_get_matches_from([
+                "nviwatch",
+                "--headless",
+                "--once",
+                "--status-format",
+                "json",
+                "--status-file",
+                "s.txt",
+            ])
+            .unwrap();
+        assert!(m.get_flag("headless"));
+        assert!(m.get_flag("once"));
+        assert_eq!(
+            m.get_one::<String>("status-format").map(String::as_str),
+            Some("json")
+        );
+        assert_eq!(
+            m.get_one::<String>("status-file").map(String::as_str),
+            Some("s.txt")
+        );
     }
 }

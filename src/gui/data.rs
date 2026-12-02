@@ -106,7 +106,7 @@ pub(crate) const HISTORY_CAP: usize = 3000;
 pub(crate) const MAX_SPAN_MS: u64 = 900_000;
 
 /// Wall-clock now in ms since the epoch.
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)

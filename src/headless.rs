@@ -5,13 +5,13 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use nvml::Nvml;
 
 use crate::Result;
 use crate::error::NviError;
-use crate::gui::{GpuSnapshot, poll_loop};
+use crate::gui::{GpuSnapshot, now_ms, poll_loop};
 
 /// Publish format. Kv is the widget shape: flat `key=value` lines with the
 /// unit in the key, per-GPU totals only. Json carries the full snapshot
@@ -85,10 +85,18 @@ pub(crate) fn run(
 ) -> Result<()> {
     let (tx, rx) = channel();
     std::thread::spawn(move || poll_loop(nvml, watch_ms, tx));
+    let mut failures = 0u32;
     // poll_loop samples before its first sleep, so one-shot answers fast;
     // recv error means the collector died and the feed ends.
     while let Ok(snapshots) = rx.recv() {
-        publish(&snapshots, format, path)?;
+        match publish(&snapshots, format, path) {
+            Ok(()) => failures = 0,
+            // A reader colliding with the rename skips a tick; a broken
+            // target must not spin forever unseen, so three consecutive
+            // failures end the feed on the exit path.
+            Err(e) if once || failures >= 2 => return Err(e),
+            Err(_) => failures += 1,
+        }
         if once {
             break;
         }
@@ -144,13 +152,6 @@ fn to_kv(snapshots: &[GpuSnapshot]) -> String {
 }
 
 const MIB: u64 = 1_048_576;
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
 
 #[cfg(test)]
 mod tests {

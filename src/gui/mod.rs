@@ -24,6 +24,7 @@ use nvml::struct_wrappers::device::{ProcessInfo, ProcessUtilizationSample};
 
 use crate::Result;
 use crate::utils::system::get_process_name_and_cmd;
+pub(crate) use data::now_ms;
 use data::{GpuProc, MemSample, ProcKind, SortKey, push_samples};
 
 actions!(nviwatch, [Quit, SelectUp, SelectDown, KillSelected]);
