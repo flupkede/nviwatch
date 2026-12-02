@@ -647,7 +647,9 @@ fn scrollbar_thumb(scroll: &gpui::ScrollHandle) -> impl IntoElement {
         move |bounds, _, window, _| {
             let viewport = f32::from(bounds.size.height);
             let max = f32::from(scroll.max_offset().height);
-            if viewport <= 0.0 || max <= 1.0 {
+            // Below the thumb minimum the clamp would invert (min > max)
+            // and panic — the same zero-bounds crash class as the time axis.
+            if viewport < 24.0 || max <= 1.0 {
                 return;
             }
             let content = viewport + max;
