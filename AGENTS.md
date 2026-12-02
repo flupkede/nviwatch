@@ -2,6 +2,17 @@
 
 gpui GUI for monitoring NVIDIA GPU processes on Windows (WDDM).
 
+## Headless status feed
+
+- `nviwatch --headless` runs the collector without a window and rewrites
+  `%LOCALAPPDATA%\nviwatch\gpu-status.txt` every tick (default 5 s; the GUI
+  keeps 1 s; `--watch` overrides both). `--once` writes one file and exits.
+- kv format is the widget contract: flat `key=value` lines, per-GPU totals
+  with the unit in the key (`gpu0_util_pct`, `gpu0_mem_used_mib`, ...).
+  `--status-format json` carries the full snapshot incl. per-process rows.
+- The write is atomic (temp+rename), so a Rainmeter skin can read the file
+  via Lua FileRead or WebParser at any moment and never see a torn file.
+
 ## GPU memory accounting (hybrid graphics)
 
 - NVML per-process memory reads "NA" on WDDM. Per-process VRAM comes from
