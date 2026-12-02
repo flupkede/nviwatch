@@ -29,7 +29,7 @@ use data::{GpuProc, MemSample, ProcKind, SortKey, push_samples};
 actions!(nviwatch, [Quit, SelectUp, SelectDown, KillSelected]);
 
 /// One poll of one GPU.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub(crate) struct GpuSnapshot {
     pub index: usize,
     pub name: String,
@@ -222,7 +222,7 @@ fn snapshot_for(
     }
 }
 
-fn poll_loop(nvml: Nvml, watch_ms: u64, tx: std::sync::mpsc::Sender<Vec<GpuSnapshot>>) {
+pub(crate) fn poll_loop(nvml: Nvml, watch_ms: u64, tx: std::sync::mpsc::Sender<Vec<GpuSnapshot>>) {
     loop {
         let mut snapshots = Vec::new();
         if let Ok(count) = nvml.device_count() {

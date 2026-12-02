@@ -3622,6 +3622,8 @@ dependencies = [
  "nix 0.31.3",
  "nvml-wrapper",
  "procfs",
+ "serde",
+ "serde_json",
  "sysinfo 0.39.6",
  "windows 0.62.2",
 ]

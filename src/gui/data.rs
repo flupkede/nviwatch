@@ -5,7 +5,8 @@
 
 use std::collections::VecDeque;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum ProcKind {
     /// CUDA/compute — ollama and other LLM runtimes.
     Compute,
@@ -14,7 +15,7 @@ pub(crate) enum ProcKind {
 }
 
 /// One GPU process row after classification; name resolved per platform.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub(crate) struct GpuProc {
     pub pid: u32,
     pub used_gpu_memory: u64,

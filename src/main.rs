@@ -2,8 +2,12 @@
 
 mod error;
 mod gui;
+mod headless;
 mod utils;
 
+use std::path::PathBuf;
+
+use clap::builder::ArgPredicate;
 use clap::{Arg, Command};
 use nvml::Nvml;
 
@@ -41,6 +45,24 @@ fn run() -> Result<()> {
 
     let nvml = Nvml::init()?;
 
+    if matches.get_flag("headless") {
+        let format = matches
+            .get_one::<String>("status-format")
+            .and_then(|s| headless::StatusFormat::parse(s))
+            .unwrap_or(headless::StatusFormat::Kv);
+        let path = match matches.get_one::<String>("status-file") {
+            Some(p) => PathBuf::from(p),
+            None => headless::default_status_file()?,
+        };
+        return headless::run(
+            nvml,
+            watch_interval,
+            matches.get_flag("once"),
+            format,
+            &path,
+        );
+    }
+
     gui::run(nvml, watch_interval)
 }
 
@@ -54,10 +76,39 @@ fn matches() -> clap::ArgMatches {
                 .short('w')
                 .long("watch")
                 .value_name("MILLISECONDS")
-                .help("Refresh interval in milliseconds")
+                .help("Refresh interval in milliseconds (default 1000, headless 5000)")
                 .default_value("1000")
+                .default_value_if("headless", ArgPredicate::IsPresent, "5000")
                 .value_parser(clap::value_parser!(u64))
                 .required(false),
+        )
+        .arg(
+            Arg::new("headless")
+                .long("headless")
+                .help("Monitor without the GUI, publishing a status file for widgets")
+                .action(clap::ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("once")
+                .long("once")
+                .help("With --headless: publish one status file and exit")
+                .action(clap::ArgAction::SetTrue)
+                .requires("headless"),
+        )
+        .arg(
+            Arg::new("status-format")
+                .long("status-format")
+                .value_name("FORMAT")
+                .help("Status file format: kv or json (default kv)")
+                .value_parser(["kv", "json"])
+                .requires("headless"),
+        )
+        .arg(
+            Arg::new("status-file")
+                .long("status-file")
+                .value_name("PATH")
+                .help("Status file path (default: per-user app data dir)")
+                .requires("headless"),
         );
     match cmd.try_get_matches() {
         Ok(m) => m,
