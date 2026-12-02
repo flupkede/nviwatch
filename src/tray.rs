@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -17,10 +17,11 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos,
     GetMessageW, HICON, IDI_APPLICATION, IsWindowVisible, LoadIconW, MF_STRING, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SMTO_ABORTIFHUNG, SW_HIDE, SW_SHOW,
-    SendMessageTimeoutW, SetForegroundWindow, ShowWindow, ShowWindowAsync, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SMTO_ABORTIFHUNG, SPI_GETWORKAREA,
+    SW_HIDE, SW_SHOW, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageTimeoutW,
+    SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync, SystemParametersInfoW,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP,
+    WM_CLOSE, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -315,6 +316,41 @@ pub(crate) fn hide_window(window: &gpui::Window) {
         let hwnd = HWND(h.hwnd.get() as *mut core::ffi::c_void);
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+/// Size the window to half the work-area width (full height) and center
+/// it. gpui 0.2.2 creates Windows windows with CW_USEDEFAULT — the full
+/// work area — ignoring WindowOptions.window_bounds entirely.
+pub(crate) fn size_and_center(window: &gpui::Window) {
+    if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(window)
+        && let raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw()
+    {
+        let hwnd = HWND(h.hwnd.get() as *mut core::ffi::c_void);
+        unsafe {
+            let mut wa = RECT::default();
+            if SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some(&mut wa as *mut RECT as *mut core::ffi::c_void),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_err()
+            {
+                return;
+            }
+            let wa_w = wa.right - wa.left;
+            let wa_h = wa.bottom - wa.top;
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                wa.left + wa_w / 4,
+                wa.top,
+                wa_w / 2,
+                wa_h,
+                SWP_NOZORDER,
+            );
         }
     }
 }
