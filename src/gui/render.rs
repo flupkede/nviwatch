@@ -51,7 +51,13 @@ impl Render for GpuMonitor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut root = div()
             .key_context("GpuMonitor")
-            .on_action(cx.listener(|_, _: &super::Quit, _, cx| cx.quit()))
+            .on_action(cx.listener(|view, _: &super::Quit, _, cx| {
+                // The q-key quit must also remove the tray icon.
+                if let Some(slot) = &view.tray_hwnd {
+                    super::tray_shutdown(slot);
+                }
+                cx.quit()
+            }))
             .on_action(cx.listener(GpuMonitor::select_up))
             .on_action(cx.listener(GpuMonitor::select_down))
             .on_action(cx.listener(GpuMonitor::kill_selected))

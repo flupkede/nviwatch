@@ -3,13 +3,17 @@
 mod error;
 mod gui;
 mod headless;
+#[cfg(windows)]
+mod tray;
 mod utils;
 
 use std::path::PathBuf;
 
 use clap::builder::ArgPredicate;
-use clap::{Arg, Command};
+use clap::{Arg, ArgGroup, Command};
 use nvml::Nvml;
+
+use crate::error::NviError;
 
 pub(crate) type Result<T> = core::result::Result<T, error::NviError>;
 
@@ -47,19 +51,21 @@ fn report(text: &str) {
 }
 
 fn run(matches: &clap::ArgMatches) -> Result<()> {
+    validate_mode(matches)?;
     let watch_interval = matches.get_one::<u64>("watch").copied().unwrap_or(1000);
+    let headless = matches.get_flag("headless");
+    let tray = matches.get_flag("tray");
+    #[cfg(not(windows))]
+    if tray {
+        return Err(crate::error::NviError::Process(
+            "tray mode requires windows".into(),
+        ));
+    }
 
     let nvml = Nvml::init()?;
 
-    if matches.get_flag("headless") {
-        let format = matches
-            .get_one::<String>("status-format")
-            .and_then(|s| headless::StatusFormat::parse(s))
-            .unwrap_or(headless::StatusFormat::Kv);
-        let path = match matches.get_one::<String>("status-file") {
-            Some(p) => PathBuf::from(p),
-            None => headless::default_status_file()?,
-        };
+    if headless {
+        let (format, path) = feed_options(matches)?;
         return headless::run(
             nvml,
             watch_interval,
@@ -68,15 +74,56 @@ fn run(matches: &clap::ArgMatches) -> Result<()> {
             &path,
         );
     }
+    let tray_feed = if tray {
+        #[cfg(windows)]
+        let tray_feed = {
+            let (format, path) = feed_options(matches)?;
+            Some(gui::TrayFeed { format, path })
+        };
+        #[cfg(not(windows))]
+        let tray_feed = None;
+        tray_feed
+    } else {
+        None
+    };
 
-    gui::run(nvml, watch_interval)
+    gui::run(nvml, watch_interval, tray_feed)
+}
+
+/// clap cannot express headless/tray mutual exclusion together with
+/// `requires("headless")`: any conflict on headless waives that requirement.
+fn validate_mode(matches: &clap::ArgMatches) -> Result<()> {
+    if matches.get_flag("headless") && matches.get_flag("tray") {
+        return Err(NviError::Process(
+            "--headless and --tray are mutually exclusive".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn feed_options(matches: &clap::ArgMatches) -> Result<(headless::StatusFormat, PathBuf)> {
+    let format = matches
+        .get_one::<String>("status-format")
+        .and_then(|s| headless::StatusFormat::parse(s))
+        .unwrap_or(headless::StatusFormat::Kv);
+    let path = match matches.get_one::<String>("status-file") {
+        Some(p) => PathBuf::from(p),
+        None => headless::default_status_file()?,
+    };
+    Ok((format, path))
 }
 
 /// A headless-family invocation is automation-facing: never block on a
 /// modal box, even for parse errors that precede flag parsing. Prefix
 /// match, not equality: clap accepts attached values (`--headless=true`).
 fn headless_intent(mut args: impl Iterator<Item = String>) -> bool {
-    const PREFIXES: [&str; 4] = ["--headless", "--once", "--status-file", "--status-format"];
+    const PREFIXES: [&str; 5] = [
+        "--headless",
+        "--tray",
+        "--once",
+        "--status-file",
+        "--status-format",
+    ];
     args.any(|a| PREFIXES.iter().any(|p| a.starts_with(p)))
 }
 
@@ -116,6 +163,20 @@ fn command() -> clap::Command {
                 .action(clap::ArgAction::SetTrue),
         )
         .arg(
+            Arg::new("tray")
+                .long("tray")
+                .help("Resident in the system tray: monitor + status feed, no window until the tray icon is clicked")
+                .action(clap::ArgAction::SetTrue),
+        )
+        // multiple(true): the group anchors `requires("resident")` for the
+        // feed options without making members conflict — an implicit
+        // headless/tray conflict would waive --once's requires("headless").
+        .group(
+            ArgGroup::new("resident")
+                .args(["headless", "tray"])
+                .multiple(true),
+        )
+        .arg(
             Arg::new("once")
                 .long("once")
                 .help("With --headless: publish one status file and exit")
@@ -128,14 +189,14 @@ fn command() -> clap::Command {
                 .value_name("FORMAT")
                 .help("Status file format: kv or json (default kv)")
                 .value_parser(["kv", "json"])
-                .requires("headless"),
+                .requires("resident"),
         )
         .arg(
             Arg::new("status-file")
                 .long("status-file")
                 .value_name("PATH")
                 .help("Status file path (default: per-user app data dir)")
-                .requires("headless"),
+                .requires("resident"),
         )
 }
 
@@ -154,6 +215,7 @@ mod tests {
             args(&["nviwatch", "--headless=true"]).skip(1)
         ));
         assert!(headless_intent(args(&["nviwatch", "--once"]).skip(1)));
+        assert!(headless_intent(args(&["nviwatch", "--tray"]).skip(1)));
         assert!(!headless_intent(
             args(&["nviwatch", "--watch", "1000"]).skip(1)
         ));
@@ -189,6 +251,52 @@ mod tests {
                 "{arg} must require --headless"
             );
         }
+    }
+
+    #[test]
+    fn test_tray_default_watch_is_1000() {
+        let m = command()
+            .try_get_matches_from(["nviwatch", "--tray"])
+            .unwrap();
+        assert_eq!(m.get_one::<u64>("watch").copied(), Some(1000));
+    }
+
+    #[test]
+    fn test_headless_and_tray_conflict() {
+        // clap-level: the group no longer conflicts (multiple(true) keeps
+        // --once's requires("headless") unwaived); exclusion is code-level.
+        let m = command()
+            .try_get_matches_from(["nviwatch", "--headless", "--tray"])
+            .unwrap();
+        assert!(validate_mode(&m).is_err());
+    }
+
+    #[test]
+    fn test_tray_accepts_feed_options() {
+        let m = command()
+            .try_get_matches_from([
+                "nviwatch",
+                "--tray",
+                "--status-format",
+                "json",
+                "--status-file",
+                "s.txt",
+            ])
+            .unwrap();
+        assert!(m.get_flag("tray"));
+        assert_eq!(
+            m.get_one::<String>("status-format").map(String::as_str),
+            Some("json")
+        );
+    }
+
+    #[test]
+    fn test_once_requires_headless_not_tray() {
+        assert!(
+            command()
+                .try_get_matches_from(["nviwatch", "--tray", "--once"])
+                .is_err()
+        );
     }
 
     #[test]

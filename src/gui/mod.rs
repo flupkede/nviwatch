@@ -10,8 +10,11 @@ mod graph;
 mod render;
 mod vram;
 
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicIsize;
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     App, Application, Bounds, Context, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions,
@@ -23,11 +26,69 @@ use nvml::enum_wrappers::device::{Clock, TemperatureSensor};
 use nvml::struct_wrappers::device::{ProcessInfo, ProcessUtilizationSample};
 
 use crate::Result;
+use crate::headless;
 use crate::utils::system::get_process_name_and_cmd;
 pub(crate) use data::now_ms;
 use data::{GpuProc, MemSample, ProcKind, SortKey, push_samples};
 
 actions!(nviwatch, [Quit, SelectUp, SelectDown, KillSelected]);
+
+/// Commands the tray thread sends into the GUI drain loop.
+pub(crate) enum GuiCommand {
+    Quit,
+}
+
+/// Resident tray-mode feed configuration, resolved from the CLI.
+pub(crate) struct TrayFeed {
+    pub(crate) format: headless::StatusFormat,
+    pub(crate) path: PathBuf,
+}
+
+/// Publishes the newest snapshot to the widget file on a slower cadence
+/// than the GUI polls, so one resident process serves both consumers.
+pub(crate) struct FeedState {
+    format: headless::StatusFormat,
+    path: PathBuf,
+    last: Instant,
+}
+
+impl FeedState {
+    fn new(format: headless::StatusFormat, path: PathBuf) -> Self {
+        Self {
+            format,
+            path,
+            last: Instant::now()
+                .checked_sub(Duration::from_millis(headless::FEED_INTERVAL_MS))
+                .unwrap_or_else(Instant::now),
+        }
+    }
+
+    /// GUI mode treats publish errors as skip-a-tick: the window is the
+    /// primary product and a locked file must never kill it.
+    fn tick(&mut self, snapshots: &[GpuSnapshot]) {
+        if !feed_due(self.last, Instant::now()) {
+            return;
+        }
+        if headless::publish(snapshots, self.format, &self.path).is_ok() {
+            self.last = Instant::now();
+        }
+    }
+}
+
+/// Best-effort tray icon removal on quit; no-op off windows.
+fn tray_shutdown(slot: &Arc<AtomicIsize>) {
+    #[cfg(windows)]
+    crate::tray::shutdown(slot);
+    #[cfg(not(windows))]
+    {
+        let _ = slot;
+    }
+}
+
+/// Throttle rule, free of clocks so tests can pin the cadence.
+fn feed_due(last: Instant, now: Instant) -> bool {
+    now.duration_since(last) >= Duration::from_millis(headless::FEED_INTERVAL_MS)
+}
 
 /// One poll of one GPU.
 #[derive(Clone, Debug, serde::Serialize)]
@@ -263,10 +324,14 @@ pub(crate) struct GpuMonitor {
     /// Scroll state of the process list — paints the scrollbar thumb and
     /// keeps the keyboard selection in view.
     pub(crate) list_scroll: gpui::ScrollHandle,
+    /// Resident tray-mode feed; None outside tray mode.
+    pub(crate) feed: Option<FeedState>,
+    /// Tray window handle for icon removal on quit; None outside tray mode.
+    pub(crate) tray_hwnd: Option<Arc<AtomicIsize>>,
 }
 
 impl GpuMonitor {
-    fn start_drain(&mut self, cx: &mut Context<Self>) {
+    fn start_drain(&mut self, cx: &mut Context<Self>, cmd_rx: Option<Receiver<GuiCommand>>) {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -284,11 +349,28 @@ impl GpuMonitor {
                         }
                         if updated {
                             view.revalidate_selection();
+                            if let Some(feed) = &mut view.feed {
+                                feed.tick(&view.snapshots);
+                            }
                             cx.notify();
                         }
                     })
                     .is_ok();
                 if !alive {
+                    break;
+                }
+                // Tray menu Quit arrives here; the window may be hidden.
+                if matches!(
+                    cmd_rx.as_ref().and_then(|r| r.try_recv().ok()),
+                    Some(GuiCommand::Quit)
+                ) {
+                    // Remove the tray icon before the process ends.
+                    let _ = this.update(cx, |view, _| {
+                        if let Some(slot) = &view.tray_hwnd {
+                            tray_shutdown(slot);
+                        }
+                    });
+                    let _ = cx.update(|cx| cx.quit());
                     break;
                 }
             }
@@ -425,11 +507,28 @@ fn format_memory(bytes: u64) -> String {
     }
 }
 
-pub(crate) fn run(nvml: Nvml, watch_ms: u64) -> Result<()> {
+pub(crate) fn run(nvml: Nvml, watch_ms: u64, tray: Option<TrayFeed>) -> Result<()> {
     let (tx, rx) = channel::<Vec<GpuSnapshot>>();
     std::thread::Builder::new()
         .name("nvml-poller".into())
         .spawn(move || poll_loop(nvml, watch_ms, tx))?;
+
+    #[cfg(windows)]
+    let (hwnd_slot, cmd_rx, tray_hwnd) = match &tray {
+        Some(_) => {
+            let slot = Arc::new(AtomicIsize::new(0));
+            let (cmd_tx, cmd_rx) = channel::<GuiCommand>();
+            let tray_hwnd = crate::tray::spawn(slot.clone(), cmd_tx)?;
+            (Some(slot), Some(cmd_rx), Some(tray_hwnd))
+        }
+        None => (None, None, None),
+    };
+    #[cfg(not(windows))]
+    let (_hwnd_slot, cmd_rx, tray_hwnd): (
+        Option<std::sync::Arc<std::sync::atomic::AtomicIsize>>,
+        Option<Receiver<GuiCommand>>,
+        Option<std::sync::Arc<std::sync::atomic::AtomicIsize>>,
+    ) = (None, None, None);
 
     Application::new().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1100.), px(780.)), cx);
@@ -446,9 +545,24 @@ pub(crate) fn run(nvml: Nvml, watch_ms: u64) -> Result<()> {
                     title: Some("nviwatch".into()),
                     ..Default::default()
                 }),
+                show: tray.is_none(),
                 ..Default::default()
             },
-            |_, cx| {
+            |window, cx| {
+                #[cfg(windows)]
+                {
+                    if let Some(slot) = &hwnd_slot {
+                        crate::tray::cache_hwnd(window, slot);
+                    }
+                    if tray.is_some() {
+                        window.on_window_should_close(cx, |window, _| {
+                            crate::tray::hide_window(window);
+                            false
+                        });
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = (&window, &cx);
                 cx.new(|cx| {
                     let mut view = GpuMonitor {
                         rx,
@@ -459,8 +573,12 @@ pub(crate) fn run(nvml: Nvml, watch_ms: u64) -> Result<()> {
                         sort_asc: false,
                         last_message: None,
                         list_scroll: gpui::ScrollHandle::new(),
+                        feed: tray
+                            .as_ref()
+                            .map(|f| FeedState::new(f.format, f.path.clone())),
+                        tray_hwnd,
                     };
-                    view.start_drain(cx);
+                    view.start_drain(cx, cmd_rx);
                     view
                 })
             },
@@ -473,6 +591,51 @@ pub(crate) fn run(nvml: Nvml, watch_ms: u64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_feed_due_throttles() {
+        let now = Instant::now();
+        assert!(!feed_due(now, now));
+        let stale = now
+            .checked_sub(Duration::from_millis(headless::FEED_INTERVAL_MS + 1))
+            .unwrap();
+        assert!(feed_due(stale, now));
+    }
+
+    #[test]
+    fn test_feed_tick_publishes_then_throttles() {
+        let dir = std::env::temp_dir().join(format!("nviwatch-feed-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("status.txt");
+        let mut feed = FeedState::new(headless::StatusFormat::Kv, path.clone());
+        // FeedState::new pre-ages `last`, so the first tick publishes.
+        feed.tick(&[]);
+        assert!(path.exists(), "first tick must publish");
+        let last = feed.last;
+        feed.tick(&[]);
+        assert_eq!(
+            feed.last, last,
+            "a tick inside the interval must not republish"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_feed_tick_error_keeps_retry_due() {
+        // Parent exists as a FILE, so create_dir_all inside publish fails
+        // deterministically — no drive-letter or permission assumptions.
+        let block =
+            std::env::temp_dir().join(format!("nviwatch-feed-block-{}", std::process::id()));
+        std::fs::write(&block, b"").unwrap();
+        let mut feed = FeedState::new(headless::StatusFormat::Kv, block.join("status.txt"));
+        feed.tick(&[]);
+        assert!(
+            feed_due(feed.last, Instant::now()),
+            "a failed publish must not advance the throttle"
+        );
+        let _ = std::fs::remove_file(&block);
+    }
     use data::ProcKind;
 
     #[test]
@@ -540,6 +703,8 @@ mod tests {
             sort_asc: false,
             last_message: None,
             list_scroll: gpui::ScrollHandle::new(),
+            feed: None,
+            tray_hwnd: None,
         };
         let rows = view.process_rows();
         let pids: Vec<u32> = rows.iter().map(|(_, p)| p.pid).collect();
@@ -587,6 +752,8 @@ mod tests {
             sort_asc: false,
             last_message: None,
             list_scroll: gpui::ScrollHandle::new(),
+            feed: None,
+            tray_hwnd: None,
         };
         // New column starts ascending (memory is the descending exception).
         view.toggle_sort(SortKey::Name);
@@ -658,6 +825,8 @@ mod tests {
             sort_asc: true,
             last_message: None,
             list_scroll: gpui::ScrollHandle::new(),
+            feed: None,
+            tray_hwnd: None,
         }
     }
 

@@ -22,6 +22,10 @@ pub(crate) enum StatusFormat {
     Json,
 }
 
+/// Resident tray-mode feed cadence: the widget file updates at most this
+/// often, even though the GUI collects faster.
+pub(crate) const FEED_INTERVAL_MS: u64 = 5000;
+
 impl StatusFormat {
     pub(crate) fn parse(s: &str) -> Option<Self> {
         match s {
@@ -106,7 +110,7 @@ pub(crate) fn run(
 
 /// Write the file atomically: a reader colliding with the rename gets one
 /// retry, a persistent failure is an error — the target is never torn.
-fn publish(snapshots: &[GpuSnapshot], format: StatusFormat, path: &Path) -> Result<()> {
+pub(crate) fn publish(snapshots: &[GpuSnapshot], format: StatusFormat, path: &Path) -> Result<()> {
     let body = match format {
         StatusFormat::Kv => to_kv(snapshots),
         StatusFormat::Json => serde_json::to_string_pretty(snapshots)
